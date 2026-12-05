@@ -1,0 +1,47 @@
+{
+  "name": "dsh-ide-bridge",
+  "version": "0.5.6",
+  "description": "本地私有分支（冻结上游 smynbnb/dsh-ide-bridge v0.5.6）：为 DeepSeek Harness 提供 IDE 工具窗口面板、剪贴板桥、user-questions 接管与 MCP 中转。改动见 LOCAL-CHANGES.md。",
+  "type": "module",
+  "main": "dsh-plugin/index.js",
+  "exports": {
+    ".": "./dsh-plugin/index.js",
+    "./mcp": "./dsh-plugin/mcp-bridge.js",
+    "./ui": "./dsh-plugin/ui-server.js"
+  },
+  "files": [
+    "dsh-plugin/index.js",
+    "dsh-plugin/mcp-bridge.js",
+    "dsh-plugin/ui-server.js",
+    "dsh-plugin/ui/",
+    "cordis.patch.yml",
+    "LOCAL-CHANGES.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=20",
+    "dsh": ">=0.2.2-rc.1 <0.3.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/smynbnb/dsh-ide-bridge.git"
+  },
+  "homepage": "https://github.com/smynbnb/dsh-ide-bridge",
+  "bugs": {
+    "url": "https://github.com/smynbnb/dsh-ide-bridge/issues"
+  },
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "jetbrains",
+    "intellij",
+    "ide",
+    "mcp"
+  ],
+  "private": true
+}

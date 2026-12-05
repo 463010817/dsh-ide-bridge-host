@@ -1,0 +1,4236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DSH</title>
+<script>
+  // 首屏防闪：IDE 插件每次注入都会把配色记进 localStorage，
+  // 下次加载在样式生效前先套上，避免深色 IDE 里先白一下。
+  try {
+    var saved = JSON.parse(localStorage.getItem('dsh-ide-theme') || 'null')
+    if (saved && typeof saved === 'object') {
+      var root = document.documentElement
+      root.dataset.theme = saved.dark ? 'dark' : 'light'
+      if (saved.contrast) root.dataset.contrast = 'high'
+      if (saved.vars) for (var key in saved.vars) root.style.setProperty(key, saved.vars[key])
+    }
+  } catch (error) {
+    // 首次加载、隐私模式或存储被禁用时走 CSS 默认值。
+  }
+</script>
+<style>
+  /*
+   * 默认值只是浏览器预览/IDE 尚未注入时的兜底。
+   * IDEA 插件会在页面加载后把当前主题的真实颜色写成内联变量，
+   * 所以 Islands、Darcula、高对比、自定义主题都能直接覆盖这里。
+   */
+  :root {
+    --bg:#fff; --bg-soft:#f7f7f8; --bg-raised:#fff; --border:#e3e3e6;
+    --text:#1f2328; --text-dim:#6b7280; --accent:#2563eb; --accent-soft:#eef2ff;
+    --accent-fill:#2563eb; --on-accent:#fff;
+    --tool-bg:#f4f4f5; --user-bg:#eef2ff;
+    --warn:#b45309; --warn-soft:#fff7ed; --warn-border:#f59e0b;
+    --radius:8px;
+    --ui-font:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+    --mono:"JetBrains Mono",Consolas,monospace;
+  }
+  :root[data-theme="dark"] {
+    --bg:#1e1f22; --bg-soft:#26282c; --bg-raised:#2b2d31; --border:#393b40;
+    --text:#dfe1e5; --text-dim:#8b8f96; --accent:#6ea8fe; --accent-soft:#2a3350;
+    --accent-fill:#3871e1; --on-accent:#fff;
+    --tool-bg:#2b2d31; --user-bg:#2a3350;
+    --warn:#fbbf24; --warn-soft:#33260f; --warn-border:#b45309;
+  }
+  /* 让 Chromium 的原生滚动条/表单控件跟随深浅，而不是永远白色 */
+  :root[data-theme="dark"] { color-scheme: dark; }
+  :root[data-theme="light"] { color-scheme: light; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; overflow:hidden;
+    background:var(--bg); color:var(--text);
+    font-family:var(--ui-font); font-size:13px; line-height:1.55; }
+  body { display:flex; flex-direction:column; }
+
+  /* 高对比主题：边框和焦点环加粗，避免“颜色对但看不清边界” */
+  :root[data-contrast="high"] .msg.user { border:2px solid var(--border); }
+  :root[data-contrast="high"] .approval,
+  :root[data-contrast="high"] .tool { border-width:2px; }
+  :root[data-contrast="high"] textarea:focus,
+  :root[data-contrast="high"] .btn:focus-visible,
+  :root[data-contrast="high"] .picker-btn:focus-visible {
+    outline:3px solid var(--accent); outline-offset:1px; }
+
+  .topbar { flex:0 0 auto; display:flex; align-items:center; gap:6px; position:relative; z-index:30;
+    padding:7px 12px; border-bottom:1px solid var(--border); background:var(--bg-soft);
+    font-size:12px; color:var(--text-dim); }
+  .dot { width:6px; height:6px; border-radius:50%; background:#9ca3af; flex:0 0 auto; }
+  .dot.on { background:#22c55e; }
+  .dot.err { background:#ef4444; }
+  .project { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+  .topbar .spacer { flex:1; }
+  .topbar .feed { font-size:10.5px; opacity:.65; }
+  /* 顶部余额：与状态栏 picker 同一套视觉，不引入第二种控件语言 */
+  .balance { flex:0 0 auto; display:inline-flex; align-items:baseline; gap:4px;
+    font-size:11px; color:var(--text-dim); padding:1px 6px; border:1px solid transparent;
+    border-radius:4px; font-variant-numeric:tabular-nums; }
+  .balance:hover { border-color:var(--border); background:var(--bg-raised); color:var(--text); }
+  .balance .b-num { font-family:var(--mono); font-size:11.5px; color:var(--accent); }
+
+  .thread { flex:1 1 auto; overflow-y:auto; overflow-x:hidden; padding:12px; display:flex; flex-direction:column; gap:12px; }
+
+  /* 对话区 / 输入区之间的分隔条：上下拖动改变输入区高度 */
+  .splitter { flex:0 0 auto; height:8px; cursor:row-resize; position:relative;
+    background:transparent; touch-action:none; }
+  .splitter::before { content:''; position:absolute; left:0; right:0; top:3px; height:2px;
+    background:var(--border); }
+  .splitter:hover::before, .splitter.dragging::before { background:var(--accent); }
+  body.resizing-v, body.resizing-v * { cursor:row-resize !important; }
+  body.resizing-v * { user-select:none !important; }
+  /* 手动定高后输入框用 flex 填满输入区，跟着分隔条一起伸缩 */
+  .composer.manual textarea { flex:1 1 auto; height:auto !important; }
+  .empty { color:var(--text-dim); text-align:center; margin-top:32px; font-size:12px; }
+  .msg.user { align-self:flex-end; background:var(--user-bg); padding:8px 10px;
+    border-radius:var(--radius); white-space:pre-wrap; max-width:100%; }
+  .msg.assistant { white-space:pre-wrap; }
+  .msg.assistant code { font-family:var(--mono); font-size:12px;
+    background:var(--tool-bg); padding:1px 4px; border-radius:4px; }
+  .msg.assistant pre { font-family:var(--mono); font-size:12px; background:var(--tool-bg);
+    padding:8px 10px; border-radius:var(--radius); overflow-x:auto; margin:8px 0; }
+  .tool { margin-top:6px; border:1px solid var(--border); border-radius:var(--radius);
+    background:var(--tool-bg); padding:5px 9px; font-size:11.5px; color:var(--text-dim);
+    font-family:var(--mono); display:flex; gap:6px; align-items:center; }
+  .tool .label { color:var(--accent); }
+
+  .composer { flex:0 0 auto; border-top:1px solid var(--border); background:var(--bg-soft);
+    overflow-y:auto; padding:8px 10px 10px; display:flex; flex-direction:column; gap:8px; }
+  .mode-row { display:flex; align-items:center; gap:8px; }
+  .seg { display:inline-flex; border:1px solid var(--border); border-radius:6px; overflow:hidden; }
+  .seg button { border:0; background:transparent; color:var(--text-dim);
+    font:inherit; font-size:12px; padding:3px 12px; cursor:pointer; }
+  .seg button.active { background:var(--accent-fill); color:var(--on-accent); }
+  .hint { font-size:11px; color:var(--text-dim); }
+  textarea { width:100%; resize:none; min-height:56px; max-height:150px; padding:8px 10px;
+    border:1px solid var(--border); border-radius:var(--radius);
+    background:var(--bg-raised); color:var(--text); font:inherit; }
+  textarea:focus { outline:2px solid var(--accent-soft); border-color:var(--accent); }
+  .actions { display:flex; align-items:center; gap:8px; }
+  .actions .spacer { flex:1; }
+  .btn { border:1px solid var(--border); background:var(--bg-raised); color:var(--text);
+    border-radius:6px; padding:5px 14px; font:inherit; font-size:12px; cursor:pointer; }
+  .btn.primary { background:var(--accent-fill); border-color:var(--accent-fill); color:var(--on-accent); }
+  .btn:disabled { opacity:.45; cursor:default; }
+
+  .statusbar { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap; row-gap:2px;
+    padding:4px 10px; border-top:1px solid var(--border); background:var(--bg);
+    font-size:11.5px; color:var(--text-dim); }
+  .statusbar .spacer { flex:1; }
+  .statusbar .sid { font-family:var(--mono); font-size:10px; opacity:.55; }
+  .statusbar .cost { font-family:var(--mono); font-size:11px; color:var(--text-dim);
+    font-variant-numeric:tabular-nums; }
+
+  /* 选择器向上弹出，避免被 IDE 窗口下边缘裁掉 */
+  .picker { position: relative; }
+  .picker-btn { border:1px solid transparent; background:transparent; color:var(--text-dim);
+    font:inherit; font-size:11.5px; padding:2px 6px; border-radius:4px; cursor:pointer; }
+  .picker-btn:hover, .picker.open .picker-btn {
+    border-color:var(--border); background:var(--bg-raised); color:var(--text); }
+  .picker-menu { position:absolute; bottom:100%; left:0; margin-bottom:4px;
+    min-width:150px; padding:4px; display:none;
+    background:var(--bg-raised); border:1px solid var(--border); border-radius:6px;
+    box-shadow:0 4px 14px rgba(0,0,0,.22); z-index:30; }
+  .picker.open .picker-menu { display:block; }
+  .picker-menu button { display:block; width:100%; text-align:left; border:0;
+    background:transparent; color:var(--text); font:inherit; font-size:12px;
+    padding:5px 8px; border-radius:4px; cursor:pointer; white-space:nowrap; }
+  .picker-menu button:hover { background:var(--accent-soft); }
+  .picker-menu button.active { color:var(--accent); }
+
+  /* Markdown 渲染 */
+  .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 12px 0 6px; font-weight: 600; line-height: 1.3; }
+  .md h1 { font-size: 16px; } .md h2 { font-size: 15px; } .md h3 { font-size: 14px; }
+  .md p { margin: 6px 0; }
+  .md li { margin: 2px 0 2px 18px; }
+  .md hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+  .md a { color: var(--accent); text-decoration: none; }
+  .md a:hover { text-decoration: underline; }
+  .md pre.md-code { background: var(--tool-bg); padding: 8px 10px; border-radius: 6px;
+    position: relative;
+    overflow-x: auto; margin: 8px 0; font-family: var(--mono); font-size: 12px; line-height: 1.45; }
+  .md code.md-inline { background: var(--tool-bg); padding: 1px 4px; border-radius: 4px;
+    font-family: var(--mono); font-size: 12px; }
+  /* 代码块复制按钮：挂在包住 pre 的 .code-block 上，避免随横向滚动跑掉 */
+  .code-block { position: relative; }
+  .code-copy { position: absolute; top: 6px; right: 6px; z-index: 2;
+    border: 1px solid var(--border); background: var(--bg-raised); color: var(--text-dim);
+    font: inherit; font-size: 11px; line-height: 1.4; padding: 1px 8px; border-radius: 6px;
+    cursor: pointer; opacity: .35; transition: opacity .12s ease; }
+  .code-block:hover .code-copy, .code-copy:focus-visible { opacity: 1; }
+  .code-copy:hover { color: var(--text); border-color: var(--accent); }
+  .code-copy[data-state="done"] { color: #16a34a; border-color: #16a34a; }
+  .md table.md-table { border-collapse: collapse; margin: 8px 0; font-size: 12px; width: 100%; }
+  .md table.md-table th, .md table.md-table td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; vertical-align: top; }
+  .md table.md-table th { background: var(--bg-soft); font-weight: 600; border-bottom: 2px solid var(--border); }
+  .md table.md-table tr:nth-child(even) td { background: var(--bg-soft); }
+  /* 宽表格：单独横向滚动，不撑破对话区，也不被裁掉 */
+  .table-wrap { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain;
+    border-radius: 6px; box-shadow: inset -12px 0 12px -12px rgba(0,0,0,.45); }
+  /* 窄表铺满、宽表按内容撑开并交给外层滚动，而不是把长路径折成多行 */
+  .table-wrap table { margin: 0; width: 100%; min-width: max-content; }
+  .table-wrap::-webkit-scrollbar { height: 10px; }
+  .table-wrap::-webkit-scrollbar-thumb { background: var(--text-dim); border-radius: 5px; }
+  .table-wrap::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+  .table-wrap::-webkit-scrollbar-track { background: var(--bg-soft); border-radius: 5px; }
+
+  /* 思考过程：默认折叠 */
+  .reasoning { margin-bottom: 8px; font-size: 12px; color: var(--text-dim); }
+  .reasoning summary { cursor: pointer; user-select: none; outline: none; }
+  .reasoning-body { margin-top: 6px; padding-left: 8px; border-left: 2px solid var(--border);
+    white-space: pre-wrap; line-height: 1.5; max-height:240px; overflow-y:auto; }
+
+  /* 工作块：一次任务里的多步工具调用折叠成一行 */
+  .work-group { margin: 2px 0; border-left: 2px solid var(--border); padding-left: 8px; }
+  .work-group > summary { cursor: pointer; user-select: none; outline: none;
+    font-size: 12px; color: var(--text-dim); font-family: var(--mono);
+    padding: 2px 0; list-style: none; }
+  .work-group > summary::-webkit-details-marker { display: none; }
+  .work-group > summary:hover { color: var(--text); }
+  .work-group .tool-list { margin-top: 6px; font-size: 11px; color: var(--text-dim);
+    font-family: var(--mono); line-height: 1.5; word-break: break-all; }
+
+  /* 流式输出：正在增长的回答 */
+  .msg.assistant.live .md { white-space:pre-wrap; }
+  .cursor { display:inline-block; width:6px; height:13px; margin-left:2px;
+    vertical-align:text-bottom; background:var(--accent); animation:blink 1s steps(2) infinite; }
+  @keyframes blink { 0%,50% { opacity:1; } 50.01%,100% { opacity:0; } }
+  .thinking { color:var(--text-dim); font-size:12px; }
+  .thinking::after { content:"…"; animation:blink 1.2s steps(2) infinite; }
+  .live-tools { font-family:var(--mono); font-size:11px; color:var(--text-dim);
+    line-height:1.5; word-break:break-all; }
+  .live-tools .tool-line { margin-top:4px; }
+  .live-tools .label { color:var(--accent); }
+
+  /* 审批记录：回答之后在正文里留一行审计痕迹 */
+  .note { font-size:11px; color:var(--text-dim); font-family:var(--mono); padding:1px 0; }
+
+  /* 审批窗口：钉在输入框上方，必须显式点一下才会执行 */
+  .approval { border:1px solid var(--warn-border); background:var(--warn-soft);
+    border-radius:var(--radius); padding:8px 10px; display:flex; flex-direction:column; gap:6px; }
+  .approval[hidden] { display:none; }
+  .approval-head { font-size:12.5px; font-weight:600; color:var(--warn); }
+  .approval-head .tool-name { font-family:var(--mono); }
+  .approval-reason { font-size:12px; white-space:pre-wrap; }
+  .approval-call { font-family:var(--mono); font-size:10.5px; color:var(--text-dim); }
+  .approval-call[hidden] { display:none; }
+  .approval-actions { display:flex; gap:8px; justify-content:flex-end; }
+  .approval .btn.allow { background:var(--accent-fill); border-color:var(--accent-fill); color:var(--on-accent); }
+  .approval .btn:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .approval-note { font-size:11px; color:var(--text-dim); }
+
+  /* 会话菜单：新建 / 归档并新建 / 最近会话 */
+  .chip { border:1px solid var(--border); background:var(--bg-raised); color:var(--text-dim);
+    border-radius:6px; padding:2px 8px; font:inherit; font-size:11.5px; cursor:pointer; }
+  .chip:hover { color:var(--text); border-color:var(--accent); }
+  .session-drop { position:relative; flex:0 0 auto; }
+  .session-menu { position:fixed; top:34px; left:8px; right:8px; min-width:0;
+    max-height:min(60vh, calc(100vh - 44px)); overflow:auto; display:none; padding:4px; z-index:60;
+    background:var(--bg-raised); border:1px solid var(--border); border-radius:8px;
+    box-shadow:0 6px 20px rgba(0,0,0,.25); }
+  .session-drop.open .session-menu { display:block; }
+  .session-menu > button { display:block; width:100%; text-align:left; border:0; background:transparent;
+    color:var(--text); font:inherit; font-size:12px; padding:6px 8px; border-radius:5px; cursor:pointer; }
+  .session-menu > button:hover { background:var(--accent-soft); }
+  .session-sep { height:1px; background:var(--border); margin:4px 0; }
+  .session-label { font-size:10.5px; color:var(--text-dim); padding:4px 8px; }
+  .session-list { display:flex; flex-direction:column; }
+
+  /* 会话抽屉（覆盖式，不挤压对话区）+ 顶部标签页 */
+  .shell { flex:1 1 auto; display:flex; min-height:0; min-width:0; }
+  .session-rail { position:fixed; left:0; top:0; bottom:0; width:248px; z-index:60;
+    background:var(--bg-soft); border-right:1px solid transparent; display:flex;
+    flex-direction:column; min-height:0; transform:translateX(-100%);
+    box-shadow:none; }
+  /* 阴影只跟着打开的抽屉走：关着时元素停在 x=0 左侧，阴影会漏进视口一条暗带 */
+  .session-rail.open { transform:none; box-shadow:6px 0 24px rgba(0,0,0,.18); border-right-color:var(--border); }
+  .rail-mask { position:fixed; inset:0; background:rgba(0,0,0,.28); z-index:55; opacity:0;
+    pointer-events:none; transition:opacity .18s ease; }
+  .rail-mask.open { opacity:1; pointer-events:auto; }
+  .rail-head { display:flex; align-items:center; gap:6px; padding:8px 10px;
+    border-bottom:1px solid var(--border); }
+  .rail-title { flex:1 1 auto; font-size:12px; color:var(--text-dim); }
+  .rail-btn { border:1px solid transparent; background:transparent; color:var(--text-dim);
+    font:inherit; font-size:13px; line-height:1; padding:3px 7px; border-radius:6px; cursor:pointer; }
+  .rail-btn:hover { background:var(--bg-raised); color:var(--text); border-color:var(--border); }
+  .rail-actions { display:flex; gap:6px; padding:8px 10px; border-bottom:1px solid var(--border); }
+  .rail-action { flex:1 1 auto; padding:5px 8px; border:1px solid var(--border); border-radius:8px;
+    background:var(--bg-raised); color:var(--text); font:inherit; font-size:12px; cursor:pointer; }
+  .rail-action:hover { border-color:var(--accent); }
+  .rail-list { flex:1 1 auto; overflow-y:auto; padding:6px; display:flex; flex-direction:column; gap:2px; }
+  .rail-item { display:flex; align-items:center; gap:6px; padding:7px 9px; border-radius:8px;
+    border:1px solid transparent; background:transparent; color:var(--text); font:inherit;
+    font-size:12.5px; text-align:left; cursor:pointer; width:100%; }
+  .rail-item:hover { background:var(--bg-raised); }
+  .rail-item.active { background:var(--accent-soft); border-color:var(--accent); }
+  .rail-item .t { flex:1 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .rail-item .h { flex:0 0 auto; font-size:10.5px; color:var(--text-dim); }
+  .rail-note { padding:6px 8px; font-size:11px; color:var(--text-dim); }
+  /* 状态点：处理中=蓝脉冲，未读=橙 */
+  .sdot { flex:0 0 auto; width:7px; height:7px; border-radius:50%; background:transparent; }
+  .sdot.running { background:#2563eb; animation:pulse 1.1s ease-in-out infinite; }
+  .sdot.unread { background:#f59e0b; }
+  .sdot.pending { background:#dc2626; box-shadow:0 0 0 2px rgba(220,38,38,.22); }
+  @keyframes pulse { 0%, 100% { opacity:1 } 50% { opacity:.35 } }
+
+  .pane { flex:1 1 auto; display:flex; flex-direction:column; min-height:0; min-width:0; flex-basis:0; }
+  .tabs { flex:0 0 auto; display:flex; gap:2px; padding:4px 8px 0; overflow-x:auto;
+    border-bottom:1px solid var(--border); background:var(--bg); }
+  .tabs[hidden] { display:none; }
+  .tab { display:inline-flex; align-items:center; gap:5px; max-width:190px;
+    padding:4px 6px 4px 8px; border:1px solid var(--border); border-bottom-color:transparent;
+    border-radius:8px 8px 0 0; background:var(--bg-soft); color:var(--text-dim);
+    font:inherit; font-size:11.5px; cursor:pointer; }
+  .tab.active { background:var(--bg-raised); color:var(--text); border-color:var(--accent); }
+  .tab-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:130px; }
+  .tab .sdot.unread + .tab-title { font-weight:600; color:var(--text); }
+  .tab-close { flex:0 0 auto; padding:0 3px; border-radius:4px; color:var(--text-dim); }
+  .tab-close:hover { background:var(--border); color:var(--text); }
+  .rail-show { position:fixed; left:8px; top:44px; z-index:30; border:1px solid var(--border);
+    background:var(--bg-raised); color:var(--text-dim); border-radius:7px; padding:2px 7px;
+    font:inherit; font-size:12px; cursor:pointer; display:none; }
+  .session-rail.open ~ .rail-show { display:none; }
+  .session-item { display:flex; justify-content:space-between; gap:10px; align-items:baseline;
+    width:100%; border:0; background:transparent; color:var(--text); font:inherit; font-size:12px;
+    text-align:left; padding:6px 8px; border-radius:5px; cursor:pointer; }
+  .session-item:hover { background:var(--accent-soft); }
+  .session-item.active .title { color:var(--accent); }
+  .session-item .title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .session-item .time { flex:0 0 auto; font-size:10.5px; color:var(--text-dim); }
+  .session-empty { padding:6px 8px; font-size:11px; color:var(--text-dim); }
+  /* ============================================================
+   * DSH 对话区观感对齐（覆盖层）
+   *
+   * IDEA 插件会把当前主题色写成内联 --bg/--text/...，所以这里不抢变量，
+   * 只提高选择器优先级 + !important，让字体、圆角、间距、输入区形状向
+   * 桌面端对话区靠拢。功能相关的 DOM 与脚本一律不动。
+   * ============================================================ */
+  html, body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Microsoft YaHei", "Noto Sans SC", sans-serif !important;
+    font-size: 14px !important;
+    line-height: 1.7 !important;
+  }
+  .topbar { padding: 9px 14px 9px 16px !important; gap: 8px !important; background: var(--bg) !important; }
+  .topbar .project { font-size: 12.5px; font-weight: 500; color: var(--text); }
+  .topbar .feed { font-size: 11px; }
+
+  .thread { padding: 22px 18px 10px !important; gap: 20px !important; }
+  .msg.user { padding: 10px 14px !important; border-radius: 14px !important;
+    background: var(--user-bg) !important; font-size: 13.5px; }
+  .msg.assistant { font-size: 13.5px; }
+  .msg.assistant pre, .md pre.md-code { border-radius: 10px !important; padding: 10px 12px !important; }
+  .tool { border: 0 !important; border-radius: 10px !important; padding: 7px 11px !important;
+    background: var(--tool-bg) !important; }
+  .work-group { border-left: 0 !important; padding-left: 0 !important; }
+
+  .composer { padding: 10px 14px 12px !important; background: var(--bg) !important; gap: 8px !important; }
+  .composer textarea { border-radius: 14px !important; min-height: 62px !important;
+    /* 允许手动拖高度：右下角手柄；上限跟着窗口走，避免把小面板顶满 */
+    resize: vertical !important; max-height: 55vh !important;
+    padding: 11px 14px !important; font-size: 13.5px !important; background: var(--bg-soft) !important;
+    border-color: var(--border) !important; }
+  .composer textarea:focus { border-color: var(--accent) !important;
+    outline: 2px solid var(--accent-soft) !important; }
+  .composer .actions { padding-top: 2px; }
+  .btn { border-radius: 999px !important; padding: 5px 16px !important; }
+  .btn.primary { border-radius: 999px !important; }
+  .statusbar { padding: 5px 16px !important; border-top: 1px solid var(--border); font-size: 11.5px; }
+  .picker-btn { border-radius: 999px !important; padding: 2px 10px !important; }
+  .turn-meta { display:flex; flex-wrap:wrap; gap:8px; align-items:baseline;
+    font-size:11.5px; color:var(--text-dim); padding:2px 0 6px; font-variant-numeric:tabular-nums; }
+  .turn-meta .ok { color:#16a34a; }
+  .turn-meta .sep { opacity:.45; }
+
+  /* ============================================================
+   * 待发送附件：Ctrl+V 粘贴 / 拖入窗口 / 点「附件」选文件
+   * ============================================================ */
+  .attachments { display:flex; flex-wrap:wrap; gap:6px; }
+  .attachments[hidden] { display:none; }
+  .attach { position:relative; display:inline-flex; align-items:center; gap:6px;
+    max-width:100%; padding:3px 6px 3px 5px; border:1px solid var(--border);
+    border-radius:10px; background:var(--bg-raised); color:var(--text-dim); font-size:11.5px; }
+  .attach .thumb { width:26px; height:26px; border-radius:6px; object-fit:cover; display:block; }
+  .attach .ico { width:26px; text-align:center; font-size:15px; line-height:1; }
+  .attach .name { max-width:200px; overflow:hidden; text-overflow:ellipsis;
+    white-space:nowrap; color:var(--text); }
+  .attach .meta { font-family:var(--mono); font-size:10px; opacity:.7; }
+  .attach .x { border:0; background:transparent; color:var(--text-dim); font:inherit;
+    line-height:1; padding:2px 4px; border-radius:5px; cursor:pointer; }
+  .attach .x:hover { background:var(--accent-soft); color:var(--text); }
+  .attach[data-status="uploading"] .meta,
+  .attach[data-status="reading"] .meta { color:var(--accent); opacity:1; }
+  .attach[data-status="error"] { border-color:var(--warn-border); background:var(--warn-soft); }
+  .attach[data-status="error"] .meta { color:var(--warn); opacity:1; }
+
+  /* 排队中/插话中的消息：回合运行期间 Host 把它们放进 inbox，
+     面板不显示就会让人以为消息没发出去 */
+  .queued { border:1px solid var(--border); border-radius:var(--radius);
+    background:var(--bg-raised); padding:6px 8px; font-size:12px; display:flex;
+    flex-direction:column; gap:2px; }
+  .queued[hidden] { display:none; }
+  .queued-head { display:flex; align-items:baseline; gap:6px; font-size:11.5px;
+    color:var(--text-dim); }
+  .queued-head .spacer { flex:1; }
+  .queued-head .tag { font-family:var(--mono); font-size:10px; opacity:.8; }
+  .queued-item { display:flex; gap:8px; align-items:flex-start; padding:3px 4px; border-radius:6px; }
+  .queued-item:hover { background:var(--accent-soft); }
+  .queued-item .idx { flex:0 0 auto; font-family:var(--mono); font-size:10.5px;
+    color:var(--text-dim); padding-top:2px; }
+  .queued-item .text { flex:1 1 auto; min-width:0; white-space:pre-wrap; color:var(--text);
+    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .queued-item .x { flex:0 0 auto; border:0; background:transparent; color:var(--text-dim);
+    cursor:pointer; font:inherit; line-height:1; padding:2px 4px; border-radius:5px; }
+  .queued-item .x:hover { background:var(--bg-soft); color:var(--text); }
+  .queued-item .queued-steer { flex:0 0 auto; border:1px solid var(--border); background:transparent;
+    color:var(--text-dim); font:inherit; font-size:11px; line-height:1.4; padding:1px 7px;
+    border-radius:5px; cursor:pointer; }
+  .queued-item .queued-steer:hover { color:var(--text); border-color:var(--accent);
+    background:var(--bg-soft); }
+
+  /* 提问卡片：ask_user_question 的选项 + 自定义答案 */
+  .question { border:1px solid var(--accent); background:var(--accent-soft);
+    border-radius:var(--radius); padding:8px 10px; display:flex; flex-direction:column; gap:8px; }
+  .question[hidden] { display:none; }
+  .question-head { font-size:12.5px; font-weight:600; color:var(--accent); }
+  .question-block { display:flex; flex-direction:column; gap:6px; }
+  .question-header { font-size:11px; color:var(--text-dim); }
+  .question-text { font-size:12.5px; line-height:1.6; white-space:pre-wrap; }
+  .question-options { display:flex; flex-direction:column; gap:4px; }
+  .question-option { text-align:left; border:1px solid var(--border); background:var(--bg-raised);
+    color:var(--text); font:inherit; font-size:12.5px; padding:6px 10px; border-radius:8px; cursor:pointer; }
+  .question-option:hover { border-color:var(--accent); }
+  .question-option.active { border-color:var(--accent-fill); background:var(--accent-soft); }
+  .question-custom { width:100%; border:1px solid var(--border); border-radius:8px;
+    background:var(--bg-raised); color:var(--text); font:inherit; font-size:12.5px; padding:5px 8px; }
+  .question-actions { display:flex; gap:8px; justify-content:flex-end; align-items:center; }
+
+  /* 拖放遮罩：只在真正拖着文件时出现，且不吃指针事件 */
+  .drop-overlay { position:fixed; inset:0; z-index:90; display:none; align-items:center;
+    justify-content:center; text-align:center; padding:24px; pointer-events:none;
+    background:rgba(127,127,127,.14); border:2px dashed var(--accent); color:var(--text);
+    font-size:13.5px; }
+  .drop-overlay.on { display:flex; }
+
+  /* 回到底部：不在底部时浮在输入框上方，点一下滚到最新 */
+  .scroll-bottom { position:fixed; right:18px; bottom:190px; z-index:25;
+    width:34px; height:34px; padding:0; border-radius:50%;
+    border:1px solid var(--border); background:var(--bg-raised); color:var(--text-dim);
+    font:inherit; font-size:15px; line-height:1; cursor:pointer;
+    box-shadow:0 3px 10px rgba(0,0,0,.18); }
+  .scroll-bottom:hover { color:var(--text); border-color:var(--accent); }
+  .scroll-bottom[hidden] { display:none; }
+
+  /* 气泡里的附件：图片缩略图与文件名 */
+  .msg.user .att { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:6px; }
+  .msg.user .att img { width:96px; height:96px; object-fit:cover; border-radius:10px;
+    border:1px solid var(--border); background:var(--bg-soft); display:block; }
+  .msg.user .att .file { display:inline-flex; align-items:center; gap:4px; padding:3px 8px;
+    border:1px solid var(--border); border-radius:8px; background:var(--bg-raised);
+    font-size:11.5px; color:var(--text-dim); max-width:240px; }
+  .msg.user .att .file span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+    /* ============================================================
+   * 视觉重设计 v2：消息成块、输入区浮起、顶部收平静
+   * 全部走主题变量，浅色 / 深色共用
+   * ============================================================ */
+  :root {
+    --shadow-1: 0 1px 2px rgba(0,0,0,.05), 0 1px 3px rgba(0,0,0,.06);
+    --shadow-2: 0 12px 32px rgba(0,0,0,.16);
+    --shadow-card: 0 1px 2px rgba(0,0,0,.04);
+    --ring: 0 0 0 3px var(--accent-soft);
+  }
+  :root[data-theme="dark"] {
+    --shadow-1: 0 1px 2px rgba(0,0,0,.4), 0 1px 3px rgba(0,0,0,.35);
+    --shadow-2: 0 14px 36px rgba(0,0,0,.55);
+    --shadow-card: 0 1px 2px rgba(0,0,0,.35);
+  }
+
+  /* --- 顶部：去掉双层横条 --- */
+  .topbar { padding: 9px 14px 7px !important; background: transparent !important;
+    border-bottom: 0 !important; gap: 8px !important; }
+  .topbar .project { color: var(--text) !important; font-weight: 600;
+    font-size: 12.5px; letter-spacing: .2px; }
+  .dot { width: 7px; height: 7px; }
+  .dot.on { box-shadow: 0 0 0 3px rgba(34,197,94,.16); }
+  .balance { padding: 2px 9px !important; border-radius: 999px !important;
+    background: var(--bg-soft); color: var(--text-dim); }
+  .balance:hover { background: var(--bg-raised) !important; }
+
+  /* --- 标签页：胶囊，和内容留出呼吸 --- */
+  .tabs { padding: 2px 14px 8px !important; gap: 6px !important; border: 0 !important;
+    background: transparent !important; }
+  .tab { border: 0 !important; border-radius: 999px !important;
+    padding: 4px 9px 4px 11px !important; background: transparent !important;
+    color: var(--text-dim) !important;
+    transition: background-color .14s ease, color .14s ease; }
+  .tab:hover { background: var(--bg-soft) !important; color: var(--text) !important; }
+  .tab.active { background: var(--bg-soft) !important; color: var(--text) !important;
+    font-weight: 600; box-shadow: inset 0 0 0 1px var(--border) !important; }
+
+  /* --- 对话区：消息成块 --- */
+  .thread { flex: 1 1 0 !important; min-height: 48px;
+    padding: 6px 12px 16px !important; gap: 14px !important; }
+  .msg.user { align-self: flex-end; max-width: 88%; background: var(--user-bg) !important;
+    border-radius: 16px 16px 5px 16px !important; padding: 10px 14px !important;
+    font-size: 13.5px; line-height: 1.6; box-shadow: var(--shadow-card); }
+  .msg.assistant { background: var(--bg-soft); border: 1px solid var(--border);
+    border-radius: 16px; padding: 14px 16px 15px; font-size: 13.5px; line-height: 1.68;
+    box-shadow: var(--shadow-card); }
+  .msg.assistant.live { box-shadow: 0 0 0 1px var(--accent-soft), var(--shadow-card); }
+  .msg.assistant .md > :first-child { margin-top: 0 !important; }
+  .msg.assistant .md > :last-child { margin-bottom: 0 !important; }
+  .msg.assistant .reasoning { margin-bottom: 10px; }
+  .msg.assistant .tool { background: var(--bg-raised) !important; }
+  .turn-meta { padding: 0 2px !important; font-size: 11px !important; opacity: .85; }
+
+  /* 屏外消息不做 content-visibility：它用估算高度，会让滚到底后还差几十像素 */
+
+  /* 更早消息入口 + 超长回复折叠 */
+  .older-hint { align-self: center; margin: 2px 0 6px; border: 1px solid var(--border);
+    background: var(--bg-raised); color: var(--text-dim); font: inherit; font-size: 11.5px;
+    padding: 4px 12px; border-radius: 999px; cursor: pointer; }
+  .older-hint:hover { color: var(--text); border-color: var(--accent); }
+  .msg.collapsed .md { max-height: 340px; overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, #000 76%, transparent); }
+  .expand-btn { margin-top: 8px; align-self: flex-start; border: 1px solid var(--border);
+    background: var(--bg-raised); color: var(--text-dim); font: inherit; font-size: 11.5px;
+    padding: 3px 10px; border-radius: 999px; cursor: pointer; }
+  .expand-btn:hover { color: var(--text); border-color: var(--accent); }
+
+  /* 标题层级：编辑器感 */
+  .md h1 { font-size: 17px; font-weight: 700; margin: 18px 0 8px; }
+  .md h2 { font-size: 16px; font-weight: 650; margin: 16px 0 7px; }
+  .md h3 { font-size: 14px; font-weight: 650; margin: 14px 0 6px; }
+  .md p { margin: 8px 0; }
+  .md ul, .md ol { margin: 8px 0; padding-left: 20px; }
+  .md li { margin: 3px 0; }
+  .md a { color: var(--accent); text-underline-offset: 2px; }
+  /* 正文里的「文件:行号」引用：像链接但不换行，点了让 IDE 打开 */
+  .file-ref { border: 0; background: transparent; color: var(--accent); font: inherit;
+    padding: 0 1px; border-radius: 4px; cursor: pointer; text-decoration: underline;
+    text-decoration-style: dotted; text-underline-offset: 2px; }
+  .file-ref:hover { background: var(--accent-soft); text-decoration-style: solid; }
+  .md blockquote { margin: 10px 0; padding: 4px 12px;
+    border-left: 2px solid var(--border); color: var(--text-dim); }
+  /* 长文本流式期间的纯文本占位：保留换行，settle 后换成 Markdown */
+  .md.live-plain { white-space: pre-wrap; word-break: break-word; }
+
+  /* 代码块：独立容器，复制按钮 hover 才出现 */
+  .md pre.md-code { background: var(--bg-raised) !important; border: 1px solid var(--border) !important;
+    border-radius: 12px !important; padding: 12px 14px !important; margin: 10px 0; }
+  .md pre.md-code code { font-size: 12px; line-height: 1.6; }
+  .code-copy { opacity: .2; transition: opacity .14s ease; }
+  .code-block:hover .code-copy, .code-copy:focus-visible { opacity: 1; }
+
+  /* 表格：外边一圈，内部只留行线 */
+  .table-wrap { border: 0; border-radius: 10px; background: var(--bg-raised);
+    overflow-x: auto; overflow-y: hidden; }
+  .md table.md-table { margin: 0; font-size: 12px; }
+  .md table.md-table th { background: var(--bg-soft) !important; font-weight: 600;
+    border-top: 0; border-bottom: 1px solid var(--border); }
+  .md table.md-table td { border-color: var(--border); }
+  .md table.md-table th:first-child, .md table.md-table td:first-child { border-left: 0; }
+  .md table.md-table th:last-child, .md table.md-table td:last-child { border-right: 0; }
+  .md table.md-table tr:first-child td { border-top: 0; }
+  .md table.md-table tr:last-child td { border-bottom: 0; }
+
+  /* --- 输入区：浮起的一张卡片，内部不再套一层输入框 --- */
+  /* 顺序重排：输入框在最上，模式行与按钮在下，更像聊天输入条 */
+  .composer #input { order: 1; }
+  .composer #attachments { order: 2; }
+  .composer .mode-row { order: 3; }
+  .composer .actions { order: 4; }
+  .mode-row .hint { margin-left: auto; }
+  /* 窗口很矮时优先保住对话区，输入区可压缩并内部滚动 */
+  .composer { flex-shrink: 1 !important; min-height: 88px;
+    margin: 0 10px 6px !important; padding: 10px 12px 8px !important;
+    background: var(--bg-raised) !important; border: 1px solid var(--border) !important;
+    border-radius: 16px !important; box-shadow: var(--shadow-1) !important; gap: 6px !important;
+    transition: border-color .14s ease, box-shadow .14s ease; }
+  .composer:focus-within { border-color: var(--accent) !important;
+    box-shadow: var(--ring), var(--shadow-1) !important; }
+  .composer textarea { border: 0 !important; border-radius: 8px !important;
+    background: transparent !important; padding: 2px 2px !important;
+    font-size: 13.5px !important; line-height: 1.6; min-height: 34px !important; }
+  .composer textarea:focus { outline: none !important; box-shadow: none !important;
+    background: transparent !important; border-color: transparent !important; }
+  .mode-row { gap: 8px !important; }
+  .seg { border: 1px solid var(--border) !important; border-radius: 999px !important;
+    background: var(--bg-soft); padding: 1px; }
+  .seg button { border-radius: 999px !important; padding: 2px 12px !important;
+    font-size: 11.5px !important; transition: background-color .14s ease, color .14s ease; }
+  .seg button.active { background: var(--accent-soft) !important; color: var(--accent) !important;
+    font-weight: 600; }
+  .composer .hint { font-size: 11px !important; opacity: .7; }
+  .actions { gap: 4px !important; }
+  .btn { border: 0 !important; background: transparent !important; color: var(--text-dim) !important;
+    border-radius: 9px !important; padding: 5px 10px !important; font-size: 12px !important;
+    transition: background-color .14s ease, color .14s ease, filter .14s ease; }
+  .btn:hover:not(:disabled) { background: var(--bg-soft) !important; color: var(--text) !important; }
+  .btn:disabled { opacity: .34; }
+  .btn.primary { background: var(--accent-fill) !important; color: var(--on-accent) !important;
+    padding: 6px 16px !important; font-weight: 600; box-shadow: var(--shadow-1) !important; }
+  .btn.primary:hover:not(:disabled) { filter: brightness(1.08); background: var(--accent-fill) !important; }
+
+  /* 排队条：贴着对话区底部的一条虚线区域，不再占输入卡片 */
+  .queued { margin: 0 10px 6px !important; padding: 6px 10px !important;
+    border: 1px dashed var(--border) !important; border-radius: 12px !important;
+    background: var(--bg-soft); box-shadow: none !important; gap: 2px !important;
+    max-height: 104px; overflow-y: auto; }
+  .queued-head { font-size: 11px !important; }
+  /* 那行操作说明太占地方，收到 tooltip 里 */
+  .queued-head .tag { display: none !important; }
+  .queued-item { padding: 3px 6px !important; align-items: center !important; }
+  .queued-item .text { -webkit-line-clamp: 1 !important; }
+
+  /* 审批/提问卡片现在挂在对话流里：跟消息同一套圆角与投影，参数太长时内部滚动 */
+  .approval, .question { border-radius: 14px !important; padding: 12px 14px !important;
+    box-shadow: var(--shadow-card); }
+  .approval-call { max-height: 120px; overflow-y: auto; }
+
+  /* --- 状态栏：像卡片脚注 --- */
+  .statusbar { border-top: 0 !important; background: transparent !important;
+    padding: 2px 16px 8px !important; font-size: 10.5px !important; }
+  .statusbar .cost { font-size: 10.5px; }
+  .picker-btn { padding: 2px 8px !important; border-radius: 999px !important; }
+  .picker-btn:hover, .picker.open .picker-btn { background: var(--bg-soft) !important;
+    border-color: transparent !important; }
+
+  /* --- 抽屉 --- */
+  .session-rail { background: var(--bg) !important; }
+  .session-rail.open { box-shadow: 0 0 0 1px var(--border), var(--shadow-2) !important; }
+  .rail-head { padding: 10px 10px 8px 14px !important; gap: 2px !important; }
+  .rail-title { font-size: 13px !important; font-weight: 650; color: var(--text); }
+  /* 头部只留「会话  ＋ ×」，新建是图标按钮，归档动作降级成一行小字 */
+  .rail-btn { width: 26px; height: 26px; padding: 0 !important; border-radius: 7px !important;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 14px !important; color: var(--text-dim) !important;
+    transition: background-color .14s ease, color .14s ease; }
+  .rail-btn:hover { background: var(--bg-soft) !important; color: var(--text) !important; }
+  .rail-actions { padding: 0 12px 8px !important; border-bottom: 0 !important; }
+  .rail-action { flex: 0 0 auto !important; align-self: flex-start;
+    border: 0 !important; background: transparent !important; color: var(--text-dim) !important;
+    border-radius: 6px !important; padding: 2px 6px !important; font-size: 11.5px !important;
+    transition: background-color .14s ease, color .14s ease; }
+  .rail-action:hover { color: var(--accent) !important; background: var(--bg-soft) !important; }
+  .rail-item { border-radius: 10px !important; padding: 8px 10px !important;
+    transition: background-color .14s ease; }
+  .rail-item:hover { background: var(--bg-soft) !important; }
+  /* 去掉按钮默认焦点框（点击后那圈蓝框），只给键盘操作留一个淡环 */
+  .rail-item:focus { outline: none !important; }
+  .rail-item:focus-visible { outline: 2px solid var(--accent-soft) !important; outline-offset: 1px; }
+  .rail-item.active { background: var(--accent-soft) !important;
+    box-shadow: inset 3px 0 0 var(--accent) !important; }
+  .rail-item.active .t { font-weight: 600; color: var(--text); }
+  .rail-item.active .h { color: var(--accent); }
+
+  /* --- 滚动条 --- */
+  .thread::-webkit-scrollbar, .rail-list::-webkit-scrollbar, .composer::-webkit-scrollbar,
+  .md pre.md-code::-webkit-scrollbar, .reasoning-body::-webkit-scrollbar {
+    width: 10px; height: 10px; }
+  .thread::-webkit-scrollbar-thumb, .rail-list::-webkit-scrollbar-thumb,
+  .composer::-webkit-scrollbar-thumb { background: var(--border); border-radius: 6px; }
+  .thread::-webkit-scrollbar-thumb:hover, .rail-list::-webkit-scrollbar-thumb:hover {
+    background: var(--text-dim); }
+
+  /* 空状态 */
+  .empty { margin-top: 48px !important; font-size: 12.5px; opacity: .7; }
+
+  /* 窗口很矮时：优先保住输入区完整，收起状态栏 */
+  @media (max-height: 460px) {
+    .composer { flex-shrink: 0 !important; }
+    .thread { min-height: 0 !important; }
+    .statusbar { display: none !important; }
+  }
+
+</style>
+</head>
+<body>
+
+<div class="drop-overlay" id="dropOverlay">松开鼠标，把图片或文件加进这条消息</div>
+<button type="button" class="scroll-bottom" id="scrollBottom" title="滚动到最新（拖动查看历史时出现）" hidden>↓</button>
+
+<header class="topbar">
+  <span class="dot" id="statusDot"></span>
+  <span class="project" id="projectName">…</span>
+  <div class="session-drop" id="sessionDrop">
+    <button type="button" class="chip" id="sessionBtn" title="会话列表（Ctrl+Shift+E）">☰ 会话</button>
+    <div class="session-menu" id="sessionMenu">
+      <button type="button" data-action="new">＋ 新建会话</button>
+      <button type="button" data-action="archive-new">归档当前并新建</button>
+      <div class="session-sep"></div>
+      <div class="session-label">最近会话</div>
+      <div class="session-list" id="sessionList"></div>
+    </div>
+  </div>
+  <span class="spacer"></span>
+  <span class="balance" id="balance" hidden title="DeepSeek 账户余额"></span>
+  <span class="feed" id="feedLabel"></span>
+</header>
+
+<div class="rail-mask" id="railMask"></div>
+<aside class="session-rail" id="sessionRail">
+  <div class="rail-head">
+    <span class="rail-title">会话</span>
+    <button type="button" class="rail-btn" id="railNew" title="新建会话">＋</button>
+    <button type="button" class="rail-btn" id="railToggle" title="关闭会话列表（Esc）">×</button>
+  </div>
+  <div class="rail-list" id="railList"></div>
+</aside>
+
+<div class="shell">
+  <div class="pane">
+    <nav class="tabs" id="tabs" hidden></nav>
+<main class="thread" id="thread">
+  <div class="empty" id="empty">发消息开始对话</div>
+</main>
+
+<!-- 提问卡片与审批窗口挂在对话流末尾（renderThread 每次重绘后重新挂上去） -->
+<div class="question" id="question" hidden></div>
+<div class="approval" id="approval" hidden role="alertdialog" aria-live="assertive"
+     aria-labelledby="apprHead">
+  <div class="approval-head" id="apprHead">
+    <span class="tool-name" id="apprTool">tool</span> 请求执行权限
+  </div>
+  <div class="approval-reason" id="apprReason"></div>
+  <div class="approval-call" id="apprCall" hidden></div>
+  <div class="approval-actions">
+    <span class="approval-note" id="apprNote">Esc 拒绝 · 焦点在此卡片时 Enter 允许</span>
+    <button type="button" class="btn" id="apprReject">拒绝</button>
+    <button type="button" class="btn allow" id="apprAllow">允许一次</button>
+  </div>
+</div>
+
+<!-- 排队中/插话中的消息：贴着对话区底部，不占输入区空间 -->
+<div class="queued" id="queued" hidden>
+  <div class="queued-head">
+    <span id="queuedLabel">排队中</span>
+    <span class="spacer"></span>
+    <span class="tag">回合结束后依次发送；点「插话」可立即注入当前回合</span>
+  </div>
+  <div id="queuedList"></div>
+</div>
+
+<!-- 拖动这里改变输入区高度（双击恢复自适应） -->
+<div class="splitter" id="splitter" title="拖动调整对话区/输入区高度，双击恢复"></div>
+
+<footer class="composer">
+  <div class="mode-row">
+    <div class="seg" id="mode">
+      <button type="button" class="active" data-mode="act">Act</button>
+      <button type="button" data-mode="plan">Plan</button>
+    </div>
+    <span class="hint" id="modeHint">直接执行改动</span>
+  </div>
+  <textarea id="input" rows="1" title="Enter 发送 · Shift+Enter 换行 · 运行中 Ctrl+Enter 插话 · 可直接粘贴或拖入图片/文件" placeholder="描述要做什么…（Enter 发送）"></textarea>
+  <div class="attachments" id="attachments" hidden></div>
+  <input type="file" id="filePicker" multiple hidden>
+  <div class="actions">
+    <button class="btn" id="pick" type="button" title="添加图片或文件（也可以直接 Ctrl+V 粘贴、把文件拖进窗口）">附件</button>
+    <button class="btn" id="pasteBtn" type="button" title="从系统剪贴板读取截图或文件（Ctrl+Shift+V）：JCEF 有时不把剪贴板内容交给页面">粘贴</button>
+    <span class="hint" id="attachHint" hidden></span>
+    <span class="spacer"></span>
+    <button class="btn" id="steer" disabled title="在当前回合中插入一条消息，不排队到下一轮（Ctrl+Enter）">插话</button>
+    <button class="btn" id="stop" disabled>停止</button>
+    <button class="btn primary" id="send">发送</button>
+  </div>
+</footer>
+  </div>
+</div>
+
+<div class="statusbar">
+  <div class="picker" id="permPicker">
+    <button type="button" class="picker-btn" id="permBtn" title="会话权限：越界操作会在这里请求审批">权限</button>
+    <div class="picker-menu" id="permMenu"></div>
+  </div>
+  <div class="picker" id="modelPicker">
+    <button type="button" class="picker-btn" id="modelBtn">模型</button>
+    <div class="picker-menu" id="modelMenu"></div>
+  </div>
+  <div class="picker" id="effortPicker">
+    <button type="button" class="picker-btn" id="effortBtn">思考：中</button>
+    <div class="picker-menu" id="effortMenu">
+      <button type="button" data-value="low">思考：低</button>
+      <button type="button" data-value="medium" class="active">思考：中</button>
+      <button type="button" data-value="high">思考：高</button>
+      <button type="button" data-value="max">思考：MAX</button>
+    </div>
+  </div>
+  <span class="spacer"></span>
+  <span class="cost" id="costLabel" title="本会话累计消耗（模型调用 + 搜索）">本会话 ¥—</span>
+  <button type="button" class="picker-btn" id="reloadBtn" title="重新加载面板页面（IDE 自带的 Reload Page 在没有活动浏览器时是灰的）">↻ 重载</button>
+  <span class="sid" id="sid"></span>
+</div>
+
+<script type="module">
+const params = new URLSearchParams(location.search)
+const cwd = params.get('cwd') ?? ''
+const projectName = cwd.split(/[\\/]/).filter(Boolean).pop() ?? '未指定项目'
+
+/**
+ * Plan 模式下加在用户消息前面的只读约束。
+ *
+ * 它必须真的进入模型上下文，所以不能换成纯展示层；但它是面板自己加的，
+ * 用户不该在聊天记录里反复看到。渲染时按这个常量剥掉。
+ */
+const PLAN_PREFIX = '[只读模式] 本轮只允许读取和分析，不要修改文件或执行写操作。'
+  + String.fromCharCode(10, 10)
+
+const el = (id) => document.getElementById(id)
+const thread = el('thread')
+const scrollBottomBtn = el('scrollBottom')
+const splitter = el('splitter')
+const composerPane = document.querySelector('.composer')
+
+/* ------------------------------------------------------------------ *
+ * 对话区 / 输入区之间的分隔条：上下拖动改输入区高度，记在 localStorage；
+ * 双击恢复自适应。
+ * ------------------------------------------------------------------ */
+const COMPOSER_HEIGHT_KEY = 'dsh-ide-composer-height'
+
+function composerLimits() {
+  // 下限要容得下输入框最小高度 + 按钮行；上限留出至少 25% 给对话区。
+  return { min: 130, max: Math.max(200, Math.round(window.innerHeight * 0.72)) }
+}
+
+function applyComposerHeight(height) {
+  if (composerPane === null) return
+  const { min, max } = composerLimits()
+  if (!Number.isFinite(height) || height <= 0) {
+    // 回到自适应：去掉固定高度与 manual 标记，输入框重新按内容伸缩。
+    composerPane.classList.remove('manual')
+    composerPane.style.height = ''
+    autoGrowInput()
+    return
+  }
+  // 手动定高：输入框交给 CSS flex 填满输入区，拖多高它就多高。
+  composerPane.classList.add('manual')
+  composerPane.style.height = Math.round(Math.max(min, Math.min(max, height))) + 'px'
+  input.style.height = ''
+}
+
+function storedComposerHeight() {
+  const value = Number(localStorage.getItem(COMPOSER_HEIGHT_KEY))
+  return Number.isFinite(value) && value > 0 ? value : 0
+}
+
+let composerDrag = null
+
+splitter.addEventListener('mousedown', (event) => {
+  if (event.button !== 0 || composerPane === null) return
+  event.preventDefault()
+  composerDrag = {
+    startY: event.clientY,
+    startHeight: composerPane.getBoundingClientRect().height,
+  }
+  splitter.classList.add('dragging')
+  document.body.classList.add('resizing-v')
+})
+
+window.addEventListener('mousemove', (event) => {
+  if (composerDrag === null) return
+  // 往上拖 = 输入区变高（对话区变小）。
+  applyComposerHeight(composerDrag.startHeight + (composerDrag.startY - event.clientY))
+})
+
+function endComposerDrag() {
+  if (composerDrag === null) return
+  composerDrag = null
+  splitter.classList.remove('dragging')
+  document.body.classList.remove('resizing-v')
+  if (composerPane !== null) {
+    try {
+      localStorage.setItem(COMPOSER_HEIGHT_KEY, String(Math.round(composerPane.getBoundingClientRect().height)))
+    } catch (error) {
+      // 存储不可用时只是不记忆高度。
+    }
+  }
+}
+
+window.addEventListener('mouseup', endComposerDrag)
+
+splitter.addEventListener('dblclick', () => {
+  if (composerPane === null) return
+  composerPane.classList.remove('manual')
+  composerPane.style.height = ''
+  try {
+    localStorage.removeItem(COMPOSER_HEIGHT_KEY)
+  } catch (error) {
+    // 忽略存储失败。
+  }
+  autoGrowInput()
+})
+
+window.addEventListener('resize', () => {
+  const height = storedComposerHeight()
+  if (height > 0) applyComposerHeight(height)
+})
+
+/* 回到底部按钮：不在底部时出现，点一下滚到最新。 */
+thread.addEventListener('scroll', () => {
+  updateScrollButton()
+  maybeLoadOlderMessages()
+}, { passive: true })
+// 滚到顶还继续往上滚：scroll 不会再变，用 wheel 兜底
+thread.addEventListener('wheel', maybeLoadOlderMessages, { passive: true })
+scrollBottomBtn.addEventListener('click', () => {
+  thread.scrollTo({ top: thread.scrollHeight, behavior: 'smooth' })
+  updateScrollButton()
+})
+setTimeout(() => { updateScrollButton() }, 600)
+const empty = el('empty')
+const input = el('input')
+
+/* ------------------------------------------------------------------ *
+ * 输入框高度：可手动拖拽（CSS resize:vertical），也随内容自动增高。
+ * 手动拖过的高度记在 localStorage；自动增高取「内容高度」和「手动高度」的较大者，
+ * 所以拖高之后不会被下一次 input 事件顶回去，删空文本也不会硬缩回去。
+ * ------------------------------------------------------------------ */
+const INPUT_HEIGHT_KEY = 'dsh-ide-input-height'
+
+function storedInputHeight() {
+  const saved = Number(localStorage.getItem(INPUT_HEIGHT_KEY))
+  return Number.isFinite(saved) && saved >= 40 ? saved : 0
+}
+
+function autoGrowInput() {
+  // 分隔条手动定高时，输入框由 CSS flex 填满输入区，这里不再写死高度。
+  if (composerPane !== null && composerPane.classList.contains('manual')) {
+    input.style.height = ''
+    return
+  }
+  const max = Math.round(window.innerHeight * 0.55)
+  const manual = storedInputHeight()
+  input.style.height = 'auto'
+  const target = Math.max(input.scrollHeight, manual, 34)
+  input.style.height = Math.min(target, max) + 'px'
+}
+
+/** 用户拖动 textarea 的缩放手柄后把高度记下来；和上次差不多就不写。 */
+function rememberInputHeight() {
+  // 拖动分隔条时 textarea 是被 flex 拉高的，那不是用户对输入框的设定。
+  if (document.body.classList.contains('resizing-v')) return
+  if (composerPane !== null && composerPane.classList.contains('manual')) return
+  const height = Math.round(input.getBoundingClientRect().height)
+  if (height < 62) return
+  const previous = Number(localStorage.getItem(INPUT_HEIGHT_KEY))
+  if (Number.isFinite(previous) && Math.abs(previous - height) < 2) return
+  try {
+    localStorage.setItem(INPUT_HEIGHT_KEY, String(height))
+  } catch (error) {
+    // 隐私模式下存储不可用；高度仍然对本次会话有效。
+  }
+}
+
+input.addEventListener('input', () => {
+  autoGrowInput()
+  if (typeof sessionId === 'string') saveDraft(sessionId, input.value)
+})
+input.addEventListener('mouseup', () => { rememberInputHeight() })
+window.addEventListener('resize', () => { autoGrowInput() })
+const attachmentsEl = el('attachments')
+const pickBtn = el('pick')
+const pasteBtn = el('pasteBtn')
+const filePicker = el('filePicker')
+const approvalCard = el('approval')
+const questionCard = el('question')
+const queuedBox = el('queued')
+const queuedLabel = el('queuedLabel')
+const queuedList = el('queuedList')
+const dropOverlay = el('dropOverlay')
+const attachHint = el('attachHint')
+const sendBtn = el('send')
+const stopBtn = el('stop')
+const steerBtn = el('steer')
+const statusDot = el('statusDot')
+const sidLabel = el('sid')
+const reloadBtn = el('reloadBtn')
+const costLabel = el('costLabel')
+const feedLabel = el('feedLabel')
+const sessionDrop = el('sessionDrop')
+const sessionBtn = el('sessionBtn')
+const sessionMenu = el('sessionMenu')
+const sessionList = el('sessionList')
+
+el('projectName').textContent = projectName
+
+/** Durable events of the session, in seq order. */
+let events = []
+let sessionId = null
+let lastSeq = -1
+let turnOpen = false
+let busy = false
+let planMode = false
+/** Workspace backing this project, resolved once per boot. */
+let workspaceId = null
+/** True while a create/switch is in flight. */
+let sessionBusy = false
+/** Sessions archived from this panel; hidden from the recent list. */
+const archivedKey = 'dsh-ide-archived:' + cwd
+const archivedIds = new Set(loadArchivedIds())
+
+function loadArchivedIds() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(archivedKey) || '[]')
+    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/** Archive set from the workspace registry: includes sessions archived in the desktop UI too. */
+let serverArchivedIds = new Set()
+
+function rememberArchived(sessionId) {
+  archivedIds.add(sessionId)
+  serverArchivedIds.add(sessionId)
+  try {
+    localStorage.setItem(archivedKey, JSON.stringify([...archivedIds]))
+  } catch {
+    // Storage can be unavailable in private mode; the in-memory set still works.
+  }
+}
+
+async function refreshArchivedIds() {
+  try {
+    // The route was added after the first DSH 0.2.2 restart; a cached 404 or a
+    // stale response would leave the filter empty, so bypass the cache.
+    const response = await fetch('/api/ide/archived?t=' + Date.now(), { cache: 'no-store' })
+    if (!response.ok) return
+    const data = await response.json()
+    serverArchivedIds = new Set(
+      Array.isArray(data?.archivedSessionIds) ? data.archivedSessionIds : [],
+    )
+  } catch (error) {
+    // Older servers lack the route; the locally remembered set still works.
+    console.warn('archived sessions failed', error)
+  }
+}
+
+/** One live assistant attempt, folded from `agent/assistant-stream` frames. */
+let live = null
+/** Pending approval prompts; only the first is shown. */
+const approvals = []
+let deciding = false
+
+let streamAbort = null
+let streamGeneration = 0
+let pollTimer = null
+let polling = false
+
+function setStatus(kind) {
+  statusDot.className = 'dot' + (kind === 'ok' ? ' on' : kind === 'err' ? ' err' : '')
+}
+
+/** Keep the three composer buttons consistent with the turn and RPC state. */
+function updateComposer() {
+  stopBtn.disabled = !turnOpen
+  // 插话只对正在进行的回合有意义；空闲时它等同于普通发送。
+  steerBtn.disabled = !turnOpen || busy
+  sendBtn.disabled = busy
+}
+
+function setFeed(text) {
+  feedLabel.textContent = text
+  feedLabel.title = text === '轮询' ? '实时连接不可用，正在定时拉取新内容' : ''
+  // 「流式」只是传输通道说明，不代表正在输出；正常态不占顶部空间，
+  // 只有 SSE 失败、退化成轮询时才提示。
+  feedLabel.hidden = text === '' || text === '流式'
+}
+
+async function rpc(method, args) {
+  const res = await fetch('/api/' + method, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      type: 'client-request',
+      rpcId: 'ide-' + Math.random().toString(36).slice(2),
+      method,
+      payload: { args },
+    }),
+  })
+  if (!res.ok) throw new Error(method + ' HTTP ' + res.status)
+  const parsed = await res.json()
+  const result = parsed.result ?? parsed
+  if (result?.ok === false) {
+    const error = new Error(result.error?.message ?? 'failed')
+    error.code = result.error?.code
+    throw error
+  }
+  return result?.value ?? result
+}
+
+/**
+ * 会话分页要求一个已存在的 seq；越界错误里带着当前最大值。
+ * DSH 0.2.2 的措辞是 “session history cut N exceeds M”，旧版是 “cursor M”；
+ * 两种都要认，否则新建的空会话（max=2）会让整个面板停在“连接失败”。
+ */
+async function readPage(id) {
+  const address = { kind: 'session', sessionId: id }
+  try {
+    return await rpc('session/page', { request: { address, throughSeq: 1e9 } })
+  } catch (error) {
+    const message = String(error?.message ?? '')
+    const cursor = Number(message.match(/(?:cursor|exceeds)\s+(\d+)/)?.[1])
+    if (!Number.isFinite(cursor)) throw error
+    return await rpc('session/page', { request: { address, throughSeq: cursor } })
+  }
+}
+
+function textOf(content) {
+  if (!Array.isArray(content)) return ''
+  return content
+    .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('')
+}
+
+/**
+ * 注入到 user/message 里的上下文（系统提示片段、运行时快照、技能清单）
+ * 不是用户说的话，界面上不该显示。
+ */
+function isInjected(text) {
+  const head = text.trimStart()
+  return head.startsWith('<system-reminder>')
+    || head.startsWith('<available_skills>')
+    || head.startsWith('Current runtime context')
+    || head.startsWith('Time sampled')
+    // 模式切换时自动发给模型的续跑指令，不是用户手动输入的内容。
+    || head.startsWith('【模式已切换】')
+    // dsh-mnemon 每轮注入的运行时记忆（指令片段 + USER.md/MEMORY.md 快照），
+    // 属于模型上下文，不属于对话。
+    || head.startsWith('[MNEMON]')
+    || head.startsWith('MNEMON RUNTIME MEMORY SNAPSHOT')
+    || head.startsWith('<runtime-memory-file')
+}
+
+/** 展示用：把面板自己加的 Plan 只读前缀剥掉，模型上下文里仍然保留。 */
+function visibleUserText(text) {
+  return text.startsWith(PLAN_PREFIX) ? text.slice(PLAN_PREFIX.length) : text
+}
+
+/** 只转义会破坏结构的字符；Markdown 规则随后再套。 */
+function escapeHtml(text) {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+/**
+ * 极简 Markdown：只覆盖模型实际会用的构造（代码块、表格、标题、列表、
+ * 链接、加粗、行内代码）。不引第三方库，避免离线环境下拉不到。
+ */
+/**
+ * 历史消息的 Markdown 结果缓存。
+ *
+ * renderThread 每次结构变化都会整体重建，长会话里几十条回复的正文要重新
+ * 走一遍正则解析；按内容指纹缓存后，未变化的回复直接复用 HTML。
+ */
+const markdownCache = new Map()
+const MARKDOWN_CACHE_LIMIT = 80
+
+function hashText(text) {
+  let hash = 2166136261
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(36) + ':' + text.length
+}
+
+function cachedMarkdown(text) {
+  const key = hashText(text)
+  const hit = markdownCache.get(key)
+  if (hit !== undefined) return hit
+  const html = renderMarkdown(text)
+  if (markdownCache.size >= MARKDOWN_CACHE_LIMIT) {
+    const oldest = markdownCache.keys().next().value
+    if (oldest !== undefined) markdownCache.delete(oldest)
+  }
+  markdownCache.set(key, html)
+  return html
+}
+
+function renderMarkdown(text) {
+  const blocks = []
+  const stash = (html) => {
+    blocks.push(html)
+    return '\u0000' + (blocks.length - 1) + '\u0000'
+  }
+
+  let html = escapeHtml(text)
+
+  // 围栏代码块
+  html = html.replace(/```([\w+-]*)\n([\s\S]*?)```/g, (_, _lang, code) =>
+    '\n' + stash('<pre class="md-code"><code>' + code.replace(/\n$/, '') + '</code></pre>') + '\n')
+
+  // 表格：连续以 | 开头的行
+  html = html.replace(/(?:^|\n)((?:\|[^\n]*\|[ \t]*(?:\n|$))+)/g, (match, table) => {
+    const lines = table.trim().split('\n').map((line) => line.trim()).filter(Boolean)
+    if (lines.length < 2) return match
+    const isSeparator = (line) => /^\|[\s:|-]+\|$/.test(line)
+    const rows = lines.filter((line) => !isSeparator(line)).map((line) =>
+      line.replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim()))
+    if (rows.length === 0) return match
+    const head = rows[0]
+    const body = rows.slice(1)
+    let tableHtml = '<table class="md-table"><thead><tr>'
+    for (const cell of head) tableHtml += '<th>' + cell + '</th>'
+    tableHtml += '</tr></thead><tbody>'
+    for (const row of body) {
+      tableHtml += '<tr>'
+      for (const cell of row) tableHtml += '<td>' + cell + '</td>'
+      tableHtml += '</tr>'
+    }
+    tableHtml += '</tbody></table>'
+    return '\n' + stash(tableHtml) + '\n'
+  })
+
+  // 标题
+  html = html.replace(/^###### (.+)$/gm, '<h6>$1</h6>')
+  html = html.replace(/^##### (.+)$/gm, '<h5>$1</h5>')
+  html = html.replace(/^#### (.+)$/gm, '<h4>$1</h4>')
+  html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>')
+  html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>')
+  html = html.replace(/^# (.+)$/gm, '<h1>$1</h1>')
+
+  // 水平线
+  html = html.replace(/^---+$/gm, '<hr/>')
+
+  // 无序列表（逐行，避免误伤正文）
+  html = html.replace(/^[-*] (.+)$/gm, '<li>$1</li>')
+
+  // 链接
+  html = html.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
+
+  // 加粗与行内代码
+  html = html.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+  html = html.replace(/`([^`\n]+)`/g, '<code class="md-inline">$1</code>')
+
+  // 段落：保留空行结构
+  html = html
+    .split(/\n{2,}/)
+    .map((chunk) => {
+      const trimmed = chunk.trim()
+      if (trimmed.length === 0) return ''
+      if (/^\u0000\d+\u0000$/.test(trimmed)) return trimmed
+      if (/^<(h[1-6]|hr|table|pre|li)/.test(trimmed)) return trimmed
+      return '<p>' + trimmed.replace(/\n/g, '<br/>') + '</p>'
+    })
+    .join('')
+
+  return html.replace(/\u0000(\d+)\u0000/g, (_, index) => blocks[Number(index)] ?? '')
+}
+
+/** 把一条助手消息拆成「思考」和「正文」。 */
+/**
+ * 复制一段文本到系统剪贴板。
+ *
+ * JCEF 里 `navigator.clipboard` 可能因权限被拒，`execCommand` 也可能被禁，
+ * 所以逐级回退；全都失败时把目标内容选中，让用户自己按 Ctrl+C。
+ *
+ * @param {string} text 要复制的文本
+ * @param {HTMLElement} fallbackNode 兜底时选中的节点
+ * @returns {Promise<'ok'|'manual'|false>}
+ */
+async function copyPlainText(text, fallbackNode) {
+  try {
+    if (navigator.clipboard !== undefined && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text)
+      return 'ok'
+    }
+  } catch (error) {
+    // 权限被拒时继续走下面的兜底。
+  }
+  // 宿主写剪贴板：JCEF 下页面自己常常写不了，这条路一定写得进去。
+  try {
+    const response = await fetch('/api/ide/clipboard', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text }),
+    })
+    if (response.ok) return 'ok'
+  } catch (error) {
+    // 路由还不存在（桌面端没重启）或平台不支持时继续兜底。
+  }
+  try {
+    const area = document.createElement('textarea')
+    area.value = text
+    area.style.position = 'fixed'
+    area.style.top = '-1000px'
+    area.style.opacity = '0'
+    document.body.appendChild(area)
+    area.focus()
+    area.select()
+    const ok = document.execCommand('copy')
+    area.remove()
+    if (ok) return 'ok'
+  } catch (error) {
+    // 继续走选中兜底。
+  }
+  try {
+    const range = document.createRange()
+    range.selectNodeContents(fallbackNode)
+    const selection = window.getSelection()
+    if (selection === null) return false
+    selection.removeAllRanges()
+    selection.addRange(range)
+    return 'manual'
+  } catch (error) {
+    return false
+  }
+}
+
+/**
+ * 给 Markdown 渲染出的每个表格套一层横向滚动容器。
+ *
+ * 列里常有长路径、长标识符，`overflow-wrap` 也断不开时表格会撑破对话区；
+ * 外面这层让表格自己滚，对话区保持不动。
+ *
+ * @param {HTMLElement} container 渲染好的 Markdown 容器
+ */
+function decorateTables(container) {
+  for (const table of container.querySelectorAll('table.md-table')) {
+    if (table.parentElement !== null && table.parentElement.classList.contains('table-wrap')) continue
+    const wrapper = document.createElement('div')
+    wrapper.className = 'table-wrap'
+    table.parentNode.insertBefore(wrapper, table)
+    wrapper.appendChild(table)
+  }
+}
+
+/**
+ * 给 Markdown 渲染出的每个代码块加一个「复制」按钮。
+ * @param {HTMLElement} container 渲染好的 Markdown 容器
+ */
+/**
+ * 把「文件:行号」变成可点击的引用，点一下让 IDE 打开对应文件与行。
+ *
+ * 只处理正文里的文本节点，跳过 pre/code/a，避免改动代码块与已有链接。
+ */
+const FILE_REF_PATTERN = /((?:[A-Za-z]:)?[\\/]?(?:[\w.\-]+[\\/])*[\w.\-]+\.(?:java|kt|kts|groovy|ts|tsx|js|jsx|vue|py|go|cs|cpp|hpp|rs|rb|php|sql|json|yml|yaml|xml|properties|gradle|md|html|htm|css|scss|less|txt|conf|ini|toml|sh|ps1|bat))(?::(\d+)(?:[-:](\d+))?)?/g
+
+async function openFileRef(path, line) {
+  try {
+    const response = await fetch('/api/ide/open-file', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path, line: line ?? null, cwd }),
+    })
+    const info = await response.json().catch(() => ({}))
+    if (!response.ok || info?.ok === false) {
+      hint('打开失败：' + (info?.error ?? ('HTTP ' + response.status)))
+      return
+    }
+    hint('已在 IDE 打开 ' + path + (line === undefined || line === null ? '' : ':' + line))
+  } catch (error) {
+    hint('打开失败：' + String(error?.message ?? error))
+  }
+}
+
+function decorateFileLinks(container) {
+  const targets = []
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    const value = node.nodeValue ?? ''
+    if (value.length < 5) continue
+    const parent = node.parentElement
+    if (parent === null) continue
+    // 行内 code 里的路径也允许点击；只跳过代码块（pre）与已有链接
+    if (parent.closest('pre, a, button, .file-ref') !== null) continue
+    FILE_REF_PATTERN.lastIndex = 0
+    if (!FILE_REF_PATTERN.test(value)) continue
+    targets.push(node)
+  }
+  for (const node of targets) {
+    const value = node.nodeValue ?? ''
+    const fragment = document.createDocumentFragment()
+    let cursor = 0
+    FILE_REF_PATTERN.lastIndex = 0
+    let match = FILE_REF_PATTERN.exec(value)
+    while (match !== null) {
+      const before = match.index === 0 ? '' : value[match.index - 1]
+      // URL 里的路径不是文件引用（`https://host/a.java` 这类）
+      const isUrl = match[1].includes('://') || before === ':' || before === '/'
+      if (match.index > cursor) fragment.append(value.slice(cursor, match.index))
+      if (isUrl) {
+        fragment.append(match[0])
+      } else {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'file-ref'
+        button.textContent = match[0]
+        button.title = '在 IDE 中打开 ' + match[1] + (match[2] === undefined ? '' : ':' + match[2])
+        button.dataset.path = match[1]
+        if (match[2] !== undefined) button.dataset.line = match[2]
+        button.addEventListener('click', (event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          void openFileRef(button.dataset.path ?? '', button.dataset.line === undefined ? null : Number(button.dataset.line))
+        })
+        fragment.append(button)
+      }
+      cursor = match.index + match[0].length
+      match = FILE_REF_PATTERN.exec(value)
+    }
+    if (cursor === 0) continue
+    if (cursor < value.length) fragment.append(value.slice(cursor))
+    node.parentNode?.replaceChild(fragment, node)
+  }
+}
+
+function decorateCodeBlocks(container) {  for (const pre of container.querySelectorAll('pre.md-code')) {
+    if (pre.parentElement !== null && pre.parentElement.classList.contains('code-block')) continue
+    const wrapper = document.createElement('div')
+    wrapper.className = 'code-block'
+    pre.parentNode.insertBefore(wrapper, pre)
+    wrapper.appendChild(pre)
+
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'code-copy'
+    button.textContent = '复制'
+    button.title = '复制这段代码'
+    button.addEventListener('click', (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const code = pre.querySelector('code') ?? pre
+      const text = String(code.innerText).replace(/\n$/, '')
+      void copyPlainText(text, code).then((outcome) => {
+        if (outcome === false) {
+          hint('复制失败：这个环境不允许写剪贴板，请手动选中代码后按 Ctrl+C')
+          return
+        }
+        button.textContent = outcome === 'manual' ? '已选中，按 Ctrl+C' : '已复制'
+        button.dataset.state = 'done'
+        setTimeout(() => {
+          button.textContent = '复制'
+          delete button.dataset.state
+        }, 1800)
+      })
+    })
+    wrapper.appendChild(button)
+  }
+}
+
+function splitAssistant(content) {
+  if (!Array.isArray(content)) return { reasoning: '', text: '' }
+  let reasoning = ''
+  let text = ''
+  for (const part of content) {
+    if (!part || typeof part.text !== 'string') continue
+    if (part.type === 'reasoning') reasoning += part.text
+    else if (part.type === 'text') text += part.text
+  }
+  return { reasoning, text }
+}
+
+function hasOpenTurn(list) {
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const type = list[index]?.type
+    if (type === 'turn/start') return true
+    if (type === 'turn/end') return false
+  }
+  return false
+}
+
+function updateScrollButton() {
+  if (scrollBottomBtn === null) return
+  const distance = thread.scrollHeight - thread.scrollTop - thread.clientHeight
+  scrollBottomBtn.hidden = distance < 80
+}
+
+/**
+ * 贴到底部。
+ *
+ * 只设一次 scrollTop 不够：最后一条消息里的代码块/图片/异步刷新的
+ * turn-meta 会在随后几帧继续把高度撑开，实测加载后仍差 19px。
+ * 这里先连校正两帧，再在 2 秒内每 200ms 补一次（只在还贴着底时补）。
+ */
+let bottomTicks = 0
+let bottomTimer = 0
+
+function pinToBottom() {
+  thread.scrollTop = thread.scrollHeight
+  requestAnimationFrame(() => {
+    thread.scrollTop = thread.scrollHeight
+  })
+  // 流式时每帧都会调到这里，收敛轮询只保留一个
+  if (bottomTimer !== 0) return
+  bottomTicks = 0
+  bottomTimer = setInterval(() => {
+    bottomTicks += 1
+    const distance = thread.scrollHeight - thread.scrollTop - thread.clientHeight
+    if (distance > 0 && distance < 240) thread.scrollTop = thread.scrollHeight
+    if (bottomTicks >= 10) {
+      clearInterval(bottomTimer)
+      bottomTimer = 0
+    }
+  }, 200)
+}
+
+function nearBottom() {
+  return thread.scrollHeight - thread.scrollTop - thread.clientHeight < 24
+}
+
+/* ------------------------------------------------------------------ *
+ * 持久事件渲染
+ * ------------------------------------------------------------------ */
+
+let liveNode = null
+let liveRefs = null
+let liveFrame = 0
+
+function dropLiveNode() {
+  if (liveNode !== null) liveNode.remove()
+  liveNode = null
+  liveRefs = null
+}
+
+function ensureLiveNode() {
+  if (liveNode !== null) return liveNode
+  const node = document.createElement('div')
+  node.className = 'msg assistant live'
+
+  const details = document.createElement('details')
+  details.className = 'reasoning'
+  details.open = true
+  const summary = document.createElement('summary')
+  summary.textContent = '思考过程'
+  const reasoning = document.createElement('div')
+  reasoning.className = 'reasoning-body'
+  details.append(summary, reasoning)
+
+  const body = document.createElement('div')
+  body.className = 'md'
+
+  const tools = document.createElement('div')
+  tools.className = 'live-tools'
+
+  node.append(details, body, tools)
+  thread.appendChild(node)
+  liveNode = node
+  liveRefs = { details, reasoning, body, tools }
+  return node
+}
+
+/** 超过这个长度的流式文本先按纯文本渲染，settle 后再格式化。 */
+const LIVE_MARKDOWN_LIMIT = 3000
+
+function renderLive() {
+  const active = live
+  const hasReasoning = active !== null && active.reasoning.trim() !== ''
+  const hasText = active !== null && active.text.trim() !== ''
+  const hasTools = active !== null && active.tools.size > 0
+  const show = turnOpen || hasReasoning || hasText || hasTools
+  if (!show) {
+    dropLiveNode()
+    return
+  }
+
+  const stick = nearBottom()
+  const node = ensureLiveNode()
+
+  liveRefs.details.hidden = !hasReasoning
+  if (hasReasoning) liveRefs.reasoning.textContent = active.reasoning
+
+  if (hasText) {
+    // 流式输出长文本（大段堆栈/日志）时每帧全量跑 Markdown 正则会把界面拖死：
+    // 未完成且内容超过阈值就先按纯文本贴上去，settle 之后再做一次格式化。
+    const plain = active !== null && !active.done && active.text.length > LIVE_MARKDOWN_LIMIT
+    if (plain) {
+      liveRefs.body.className = 'md live-plain'
+      liveRefs.body.textContent = active.text
+    } else {
+      liveRefs.body.className = 'md'
+      liveRefs.body.innerHTML = renderMarkdown(active.text)
+      decorateTables(liveRefs.body)
+      decorateCodeBlocks(liveRefs.body)
+      decorateFileLinks(liveRefs.body)
+    }
+    // 正在增长时给一个光标；settle 之后不再闪。
+    if (active !== null && !active.done) {
+      const cursor = document.createElement('span')
+      cursor.className = 'cursor'
+      liveRefs.body.appendChild(cursor)
+    }
+  } else if (turnOpen && !hasReasoning && !hasTools) {
+    liveRefs.body.className = 'md'
+    liveRefs.body.innerHTML = '<span class="thinking">思考中</span>'
+  } else {
+    liveRefs.body.className = 'md'
+    liveRefs.body.innerHTML = ''
+  }
+
+  liveRefs.tools.innerHTML = ''
+  if (active !== null) {
+    for (const tool of active.tools.values()) {
+      const line = document.createElement('div')
+      line.className = 'tool-line'
+      const label = document.createElement('span')
+      label.className = 'label'
+      label.textContent = tool.name || 'tool'
+      line.append(label)
+      if (tool.args) {
+        const args = document.createElement('span')
+        args.textContent = ' ' + (tool.args.length > 160 ? tool.args.slice(0, 160) + '…' : tool.args)
+        line.append(args)
+      }
+      liveRefs.tools.appendChild(line)
+    }
+  }
+
+  if (stick) pinToBottom()
+  updateScrollButton()
+}
+
+function scheduleLive() {
+  if (liveFrame !== 0) return
+  liveFrame = requestAnimationFrame(() => {
+    liveFrame = 0
+    renderLive()
+  })
+}
+
+/**
+ * 结构变化触发的整体重建走合并调度。
+ *
+ * 流式期间事件很密，逐条 renderThread（清空 + 重建整个对话 + 重新解析
+ * Markdown）会让长会话直接卡住；合并到 120ms 一次就够用。
+ */
+let threadTimer = 0
+let threadRenderedAt = 0
+const THREAD_RENDER_GAP_MS = 120
+
+function scheduleThreadRender() {
+  if (threadTimer !== 0) return
+  const wait = Math.max(0, THREAD_RENDER_GAP_MS - (performance.now() - threadRenderedAt))
+  threadTimer = setTimeout(() => {
+    threadTimer = 0
+    threadRenderedAt = performance.now()
+    renderThread()
+  }, wait)
+}
+
+/* ---- 每轮汇总：耗时 / 本轮费用 / 产物 ---- */
+
+function formatDuration(ms) {
+  const seconds = Math.max(0, Math.round(Number(ms) / 1000))
+  if (seconds < 60) return seconds + ' 秒'
+  const minutes = Math.floor(seconds / 60)
+  return minutes + ' 分 ' + (seconds % 60) + ' 秒'
+}
+
+const EDIT_TOOLS = new Set([
+  'write', 'edit', 'apply_patch', 'multi_edit', 'str_replace_editor', 'notebook_edit',
+])
+
+/** 从 tool/call 参数里取被编辑的文件名；非编辑工具返回 null。 */
+function editedFileOf(event) {
+  const name = event?.data?.name
+  if (!EDIT_TOOLS.has(name)) return null
+  let args = event.data?.arguments
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args) } catch { return null }
+  }
+  const target = args?.file_path ?? args?.path ?? args?.filePath ?? args?.target_file
+  if (typeof target !== 'string' || target.length === 0) return null
+  return target.split(/[\\/]/).pop()
+}
+
+/** turn 编号 -> 本轮费用（CNY）。NaN 表示请求进行中。 */
+const turnCosts = new Map()
+let costBaseline = null
+let costQueue = Promise.resolve()
+
+/**
+ * 读一次会话的计费明细。
+ *
+ * `costMeter/getSessionCost` 的 `own` 是账本里真实记账的部分：`costCny` 可能为 0
+ * ——订阅/套餐覆盖的模型调用在账本里就是 0 元，只有搜索、按量计费的调用才计价。
+ * 所以这里连同 token 用量一起带回来，界面才能区分「没花钱」和「算不出来」。
+ */
+async function sampleCost() {
+  if (typeof sessionId !== 'string' || sessionId.length === 0) return null
+  try {
+    const value = await rpc('costMeter/getSessionCost', { sessionId })
+    const own = value?.own ?? {}
+    const cny = Number(own.costCny)
+    return {
+      cny: Number.isFinite(cny) ? cny : null,
+      calls: Number(own.calls) || 0,
+      input: Number(own.input) || 0,
+      output: Number(own.output) || 0,
+      cacheRead: Number(own.cacheRead) || 0,
+      cacheWrite: Number(own.cacheWrite) || 0,
+      byProviderModel: own.byProviderModel ?? {},
+    }
+  } catch (error) {
+    return null
+  }
+}
+
+/** 1234 → 1.2k，便于在状态栏塞下。 */
+function formatTokens(count) {
+  if (!Number.isFinite(count) || count <= 0) return '0'
+  if (count < 1000) return String(count)
+  if (count < 1_000_000) return (count / 1000).toFixed(1).replace(/\.0$/, '') + 'k'
+  return (count / 1_000_000).toFixed(1).replace(/\.0$/, '') + 'M'
+}
+
+/** 会话累计费用显示在状态栏；成本服务不可用时保持「¥—」。 */
+function renderSessionCost(detail) {
+  if (detail === null || detail === undefined || detail.cny === null) {
+    costLabel.textContent = '本会话 ¥—'
+    costLabel.removeAttribute('title')
+    return
+  }
+  const tokens = detail.input + detail.output + detail.cacheRead + detail.cacheWrite
+  if (detail.cny === 0 && detail.calls > 0) {
+    // 账本把这次调用记成 0 元（价格未匹配/套餐覆盖）；显示 token，避免被当成"金额算不出来"。
+    costLabel.textContent = '本会话 ¥0（未计价）· ' + formatTokens(tokens) + ' tok'
+  } else {
+    costLabel.textContent = '本会话 ¥' + detail.cny.toFixed(4)
+  }
+  const models = Object.entries(detail.byProviderModel)
+    .map(([key, value]) => key + ' ¥' + (Number(value?.costCny) || 0).toFixed(4))
+    .join('\n')
+  costLabel.title = [
+    '本会话累计（模型调用 + 搜索）',
+    '调用 ' + detail.calls + ' 次 · 输入 ' + formatTokens(detail.input)
+      + ' / 输出 ' + formatTokens(detail.output) + ' / 缓存读 ' + formatTokens(detail.cacheRead),
+    models,
+  ].filter((line) => line !== '').join('\n')
+}
+
+async function refreshSessionCost() {
+  const value = await sampleCost()
+  renderSessionCost(value)
+  // 第一次读到累计值时顺便给「本轮费用」的差值算法定基线。
+  if (value !== null && value.cny !== null && costBaseline === null) costBaseline = value.cny
+}
+
+/** 回合进行中费用也在涨，20 秒刷一次（本地 RPC，开销可忽略）。 */
+let costTimer = null
+
+function startCostPolling() {
+  if (costTimer !== null) return
+  costTimer = setInterval(() => {
+    void refreshSessionCost()
+  }, 20_000)
+}
+
+/**
+ * 本轮费用 = 两次会话累计之差。
+ *
+ * costMeter/getSessionCost 给的是会话累计（含模型调用与搜索），它没有可靠的
+ * 按 turn 接口（统计未预热时 getTurnCost 返回 found:false），所以用差值；
+ * 请求串行化，避免多轮并发把基线算乱。
+ */
+function queueTurnCost(turn) {
+  if (typeof turn !== 'number' || turnCosts.has(turn)) return
+  turnCosts.set(turn, NaN)
+  costQueue = costQueue.then(async () => {
+    const current = await sampleCost()
+    if (current === null || current.cny === null) { turnCosts.delete(turn); return }
+    if (costBaseline === null) { costBaseline = current.cny; return }
+    const delta = current.cny - costBaseline
+    costBaseline = current.cny
+    if (Number.isFinite(delta) && delta > 0) {
+      turnCosts.set(turn, delta)
+      renderThread()
+    } else {
+      turnCosts.delete(turn)
+    }
+  })
+}
+
+/**
+ * 审批窗口与提问卡片挂在对话流末尾，像桌面版那样跟着消息滚动，
+ * 而不是压在输入框上面。renderThread 会清空 thread，所以每次重绘后重新挂。
+ */
+function attachCards() {
+  // 用缓存的节点引用：卡片被 thread.innerHTML 清掉后 getElementById 会返回 null，
+  // 但节点对象仍然有效，appendChild 能把它重新挂回去。
+  if (approvalCard !== null) thread.appendChild(approvalCard)
+  if (questionCard !== null) thread.appendChild(questionCard)
+}
+
+/** 卡片一出现就把对话区带到底部，否则用户可能根本看不见它在哪。 */
+function revealCards() {
+  const visible = (approvalCard !== null && !approvalCard.hidden)
+    || (questionCard !== null && !questionCard.hidden)
+  if (visible) thread.scrollTop = thread.scrollHeight
+}
+
+/**
+ * 历史消息按需渲染：只给最近 RENDER_LIMIT 条建 DOM，滚到顶部再往上补
+ * RENDER_STEP 条。长会话里 DOM 规模是卡顿的主要来源。
+ */
+const RENDER_LIMIT = 60
+const RENDER_STEP = 40
+const COLLAPSE_LIMIT = 6000
+let renderLimit = RENDER_LIMIT
+let lastRowCount = 0
+
+/**
+ * 加载更早的消息：扩大渲染窗口后保持视口锚定（补回高度差），
+ * 否则用户会突然"跳"到很早的位置。
+ */
+function loadOlderMessages() {
+  if (renderLimit >= lastRowCount) return
+  const beforeHeight = thread.scrollHeight
+  const beforeTop = thread.scrollTop
+  renderLimit += RENDER_STEP
+  renderThread()
+  thread.scrollTop = beforeTop + (thread.scrollHeight - beforeHeight)
+}
+
+let olderLoading = false
+/** 顶部入口进入视口就自动补一屏；比监听 scroll 事件可靠。 */
+const olderObserver = new IntersectionObserver((entries) => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue
+    if (olderLoading) continue
+    if (renderLimit >= lastRowCount) continue
+    olderLoading = true
+    loadOlderMessages()
+    setTimeout(() => { olderLoading = false }, 250)
+  }
+}, { root: thread, threshold: 0.1 })
+let olderNode = null
+
+/** 兜底触发：滚轮滚到顶、scroll 事件、以及点击顶部入口都走这里。 */
+function maybeLoadOlderMessages() {
+  if (olderLoading) return
+  if (thread.scrollTop > 32) return
+  if (renderLimit >= lastRowCount) return
+  olderLoading = true
+  loadOlderMessages()
+  setTimeout(() => { olderLoading = false }, 250)
+}
+
+function renderThread() {
+  const rows = []
+  // 每轮的起点时间与产物文件名：都从已有事件里算，不额外请求。
+  const turnStarts = new Map()
+  const turnFiles = new Map()
+  for (const item of events) {
+    if (item?.type === 'turn/start' && typeof item.data?.turn === 'number') {
+      turnStarts.set(item.data.turn, item.time)
+    }
+    if (item?.type === 'tool/call') {
+      const turn = item.data?.turn
+      const file = editedFileOf(item)
+      if (typeof turn === 'number' && file !== null) {
+        if (!turnFiles.has(turn)) turnFiles.set(turn, new Set())
+        turnFiles.get(turn).add(file)
+      }
+    }
+  }
+  // 审批结果只带 id，先把 asked 里的工具名收成一张表。
+  const approvalTools = new Map()
+  for (const event of events) {
+    if (event?.type === 'approval/asked' && typeof event.data?.id === 'string') {
+      approvalTools.set(event.data.id, event.data.toolName ?? 'tool')
+    }
+  }
+  // 连续的「只有思考的 assistant + 工具调用」折叠成一块，
+  // 否则每步都带 reasoning，屏幕上会被刷成几十个卡片。
+  let group = null
+  const ensureGroup = () => {
+    if (group === null) {
+      group = { kind: 'group', tools: [], reasoning: '' }
+      rows.push(group)
+    }
+    return group
+  }
+  const flushGroup = () => { group = null }
+
+  for (const event of events) {
+    if (!event) continue
+
+    if (event.type === 'turn/end') {
+      flushGroup()
+      rows.push({
+        kind: 'turn-meta',
+        turn: event.data?.turn,
+        time: event.time,
+        reason: event.data?.reason?.kind,
+      })
+      continue
+    }
+
+    if (event.type === 'user/message') {
+      const content = Array.isArray(event.data?.content) ? event.data.content : []
+      const text = textOf(content)
+      // 附件也算用户说的话：只有图片/文件、没有正文的消息同样要显示。
+      const images = content.filter((part) => part?.type === 'image' && part.attachment)
+      const files = content.filter((part) => part?.type === 'file' && part.attachment)
+      const showText = text !== '' && !isInjected(text)
+      if (showText || images.length > 0 || files.length > 0) {
+        flushGroup()
+        rows.push({
+          kind: 'user',
+          text: showText ? visibleUserText(text) : '',
+          images,
+          files,
+        })
+      }
+      continue
+    }
+
+    if (event.type === 'assistant/message') {
+      const { reasoning, text } = splitAssistant(event.data?.message?.content)
+      if (text.trim()) {
+        // 有正文：这是真正的回答，单独成块。
+        flushGroup()
+        rows.push({ kind: 'assistant', text, reasoning })
+      } else if (reasoning.trim()) {
+        // 只有思考：并入当前工作块。
+        ensureGroup().reasoning += reasoning
+      }
+      continue
+    }
+
+    if (event.type === 'tool/call') {
+      ensureGroup().tools.push(event.data?.name ?? 'tool')
+      continue
+    }
+
+    if (event.type === 'approval/decided') {
+      const name = approvalTools.get(event.data?.id) ?? '工具'
+      const outcome = event.data?.outcome
+      const label = outcome === 'allowed-once' ? '已允许一次'
+        : outcome === 'rejected' ? '已拒绝'
+          : outcome === 'cancelled' ? '已取消'
+            : '未取得决定'
+      flushGroup()
+      rows.push({ kind: 'note', text: '🛡 ' + name + ' · ' + label })
+    }
+  }
+
+  const stick = nearBottom()
+  const previousTop = thread.scrollTop
+
+  if (olderNode !== null) {
+    olderObserver.unobserve(olderNode)
+    olderNode = null
+  }
+  dropLiveNode()
+  thread.innerHTML = ''
+  if (rows.length === 0) {
+    if (!turnOpen) thread.appendChild(empty)
+    renderLive()
+    attachCards()
+    return
+  }
+
+  // 只渲染最近的 renderLimit 条；更早的折叠成顶部入口，滚上去再补。
+  lastRowCount = rows.length
+  const start = rows.length > renderLimit ? rows.length - renderLimit : 0
+  if (start > 0) {
+    const older = document.createElement('button')
+    olderNode = older
+    older.type = 'button'
+    older.className = 'older-hint'
+    older.textContent = '↑ 加载更早的 ' + start + ' 条消息'
+    older.addEventListener('click', () => { loadOlderMessages() })
+    thread.appendChild(older)
+    olderObserver.observe(older)
+  }
+
+  for (const row of rows.slice(start)) {
+    if (row.kind === 'turn-meta') {
+      const meta = document.createElement('div')
+      meta.className = 'turn-meta'
+      const push = (text, cls) => {
+        if (meta.childNodes.length > 0) {
+          const sep = document.createElement('span')
+          sep.className = 'sep'
+          sep.textContent = '·'
+          meta.appendChild(sep)
+        }
+        const span = document.createElement('span')
+        if (cls) span.className = cls
+        span.textContent = text
+        meta.appendChild(span)
+      }
+      push(row.reason === 'completed' ? '已完成'
+        : row.reason === 'cancelled' ? '已停止'
+          : row.reason === 'error' ? '出错' : '本轮结束',
+        row.reason === 'completed' ? 'ok' : '')
+      const started = turnStarts.get(row.turn)
+      if (Number.isFinite(started) && Number.isFinite(row.time) && row.time > started) {
+        push('用时 ' + formatDuration(row.time - started))
+      }
+      const cost = turnCosts.get(row.turn)
+      if (Number.isFinite(cost)) push('本轮 ≈ ¥' + cost.toFixed(4))
+      const files = turnFiles.get(row.turn)
+      if (files && files.size > 0) {
+        const names = [...files]
+        push('已编辑 ' + names.slice(0, 3).join('、')
+          + (names.length > 3 ? ' 等 ' + names.length + ' 个文件' : ''))
+      }
+      thread.appendChild(meta)
+      continue
+    }
+
+    if (row.kind === 'group') {
+      const details = document.createElement('details')
+      details.className = 'work-group'
+
+      const summary = document.createElement('summary')
+      const counts = new Map()
+      for (const name of row.tools) counts.set(name, (counts.get(name) ?? 0) + 1)
+      const labels = [...counts].map(([name, count]) => count > 1 ? name + ' ×' + count : name)
+      summary.textContent = '🔧 ' + row.tools.length + ' 个操作' + (labels.length ? ' · ' + labels.join(' · ') : '')
+      details.appendChild(summary)
+
+      if (row.reasoning.trim()) {
+        const reasoning = document.createElement('div')
+        reasoning.className = 'reasoning-body'
+        reasoning.textContent = row.reasoning
+        details.appendChild(reasoning)
+      }
+
+      if (row.tools.length > 0) {
+        const list = document.createElement('div')
+        list.className = 'tool-list'
+        list.textContent = row.tools.join(' → ')
+        details.appendChild(list)
+      }
+
+      thread.appendChild(details)
+      continue
+    }
+
+    const node = document.createElement('div')
+    node.className = 'msg ' + row.kind
+
+    if (row.kind === 'assistant' && row.reasoning && row.reasoning.trim()) {
+      const details = document.createElement('details')
+      details.className = 'reasoning'
+      const summary = document.createElement('summary')
+      summary.textContent = '思考过程'
+      const body = document.createElement('div')
+      body.className = 'reasoning-body'
+      body.textContent = row.reasoning
+      details.append(summary, body)
+      node.appendChild(details)
+    }
+
+    if (row.kind === 'assistant') {
+      const body = document.createElement('div')
+      body.className = 'md'
+      body.innerHTML = cachedMarkdown(row.text)
+      decorateTables(body)
+      decorateCodeBlocks(body)
+      decorateFileLinks(body)
+      node.appendChild(body)
+      // 超长单条回复先折起，避免一次布局几千行
+      if ((row.text ?? '').length > COLLAPSE_LIMIT) {
+        node.classList.add('collapsed')
+        const expand = document.createElement('button')
+        expand.type = 'button'
+        expand.className = 'expand-btn'
+        expand.textContent = '展开全部（' + Math.round((row.text ?? '').length / 1000) + 'k 字符）'
+        expand.addEventListener('click', () => {
+          node.classList.remove('collapsed')
+          expand.remove()
+        })
+        node.appendChild(expand)
+      }
+    } else if (row.kind === 'user') {
+      if ((row.images?.length ?? 0) > 0 || (row.files?.length ?? 0) > 0) {
+        const box = document.createElement('div')
+        box.className = 'att'
+        for (const part of row.images ?? []) {
+          const image = document.createElement('img')
+          image.alt = part.attachment?.name ?? '图片'
+          image.title = image.alt
+          box.appendChild(image)
+          paintTranscriptImage(image, part.attachment)
+        }
+        for (const part of row.files ?? []) {
+          const chip = document.createElement('span')
+          chip.className = 'file'
+          chip.title = part.attachment?.name ?? '文件'
+          chip.textContent = '📄'
+          const label = document.createElement('span')
+          label.textContent = part.attachment?.name ?? '文件'
+          chip.appendChild(label)
+          box.appendChild(chip)
+        }
+        node.appendChild(box)
+      }
+      if (row.text !== '') {
+        const body = document.createElement('div')
+        body.textContent = row.text
+        node.appendChild(body)
+      }
+    } else {
+      node.textContent = row.text
+    }
+
+    thread.appendChild(node)
+  }
+
+  renderLive()
+  attachCards()
+  if (stick) pinToBottom()
+  else thread.scrollTop = previousTop
+  updateScrollButton()
+}
+
+/* ------------------------------------------------------------------ *
+ * 流式帧
+ * ------------------------------------------------------------------ */
+
+function newAttempt(attemptId) {
+  return { attemptId, text: '', reasoning: '', tools: new Map(), done: false }
+}
+
+function onFrame(frame) {
+  if (!frame || typeof frame !== 'object') return
+  if (frame.type === 'start') {
+    if (live === null || live.attemptId !== frame.attemptId) live = newAttempt(frame.attemptId)
+    scheduleLive()
+    return
+  }
+  if (frame.type === 'end') {
+    if (live !== null && live.attemptId === frame.attemptId) live.done = true
+    scheduleLive()
+    return
+  }
+  if (frame.type !== 'chunk' || live === null) {
+    if (frame.type === 'chunk' && live === null) live = newAttempt(frame.attemptId)
+    else return
+  }
+
+  const chunk = frame.chunk
+  if (!chunk || typeof chunk !== 'object') return
+  if (chunk.type === 'text-delta') {
+    live.text += chunk.text ?? ''
+  } else if (chunk.type === 'reasoning-delta') {
+    live.reasoning += chunk.text ?? ''
+  } else if (chunk.type === 'tool-call-delta') {
+    const key = typeof chunk.index === 'number' ? chunk.index : 0
+    const tool = live.tools.get(key) ?? { name: '', args: '' }
+    if (typeof chunk.name === 'string' && chunk.name !== '') tool.name = chunk.name
+    tool.args += chunk.argumentsDelta ?? ''
+    live.tools.set(key, tool)
+  }
+  scheduleLive()
+}
+
+/* ------------------------------------------------------------------ *
+ * 持久事件摄入
+ * ------------------------------------------------------------------ */
+
+function ingest(event) {
+  if (!event || typeof event.seq !== 'number') return
+  if (event.seq <= lastSeq) return
+  events.push(event)
+  lastSeq = event.seq
+
+  if (event.type === 'turn/start') turnOpen = true
+  if (event.type === 'turn/end') {
+    turnOpen = false
+    live = null
+    queueTurnCost(event.data?.turn)
+  }
+  // 最终消息已经落盘，流式块完成使命；否则会和新气泡重复显示。
+  if (event.type === 'assistant/message') live = null
+
+  // inbox 变化、回合起止都会改变「排队中」那一块，合并成一次读取。
+  if (event.type === 'agent/inbox/spliced' || event.type === 'turn/start'
+    || event.type === 'turn/end' || event.type === 'user/message') {
+    scheduleQueuedRefresh()
+  }
+
+  // 本会话累计费用：回合结束时刷新一次（费用服务是异步结算的）。
+  if (event.type === 'turn/end') void refreshSessionCost()
+
+  updateComposer()
+  scheduleThreadRender()
+}
+
+/* ------------------------------------------------------------------ *
+ * 提问卡片（ask_user_question）
+ *
+ * 这类问题在 Host 侧是阻塞的 waterfall（`user-questions/request`）：工具调用
+ * 一直等到有人回答。桌面端窗口有自己的回答者，IDE 面板没有，所以之前面板里
+ * 什么都看不到、那一轮只能卡着。ui-server.js 现在为面板订阅的会话接管这个
+ * waterfall，把问题经 SSE 推到这里，答案 POST 回 /api/ide/questions。
+ * ------------------------------------------------------------------ */
+
+/** 待回答的提问批次，按到达顺序。 */
+let questionRequests = []
+
+function renderQuestions() {
+  const card = questionCard ?? el('question')
+  if (card === null) return
+  attachCards()
+  card.innerHTML = ''
+  card.hidden = questionRequests.length === 0
+  if (questionRequests.length === 0) return
+  revealCards()
+
+  for (const view of questionRequests) {
+    const head = document.createElement('div')
+    head.className = 'question-head'
+    head.textContent = 'DSH 在提问 · 等待回答'
+    card.appendChild(head)
+
+    const drafts = []
+    for (const question of Array.isArray(view.questions) ? view.questions : []) {
+      const block = document.createElement('div')
+      block.className = 'question-block'
+
+      if (typeof question?.header === 'string' && question.header !== '') {
+        const header = document.createElement('div')
+        header.className = 'question-header'
+        header.textContent = question.header
+        block.appendChild(header)
+      }
+
+      const text = document.createElement('div')
+      text.className = 'question-text'
+      text.textContent = String(question?.question ?? '')
+      block.appendChild(text)
+
+      if (typeof question?.detail === 'string' && question.detail !== '') {
+        const detail = document.createElement('div')
+        detail.className = 'approval-reason'
+        detail.textContent = question.detail
+        block.appendChild(detail)
+      }
+
+      const selected = new Set()
+      const options = Array.isArray(question?.options) ? question.options : []
+      if (options.length > 0) {
+        const list = document.createElement('div')
+        list.className = 'question-options'
+        for (const option of options) {
+          const value = String(option?.label ?? '')
+          const button = document.createElement('button')
+          button.type = 'button'
+          button.className = 'question-option'
+          button.textContent = typeof option?.description === 'string' && option.description !== ''
+            ? value + '  — ' + option.description
+            : value
+          button.addEventListener('click', () => {
+            if (question.multiSelect === true) {
+              if (selected.has(value)) {
+                selected.delete(value)
+                button.classList.remove('active')
+              } else {
+                selected.add(value)
+                button.classList.add('active')
+              }
+              return
+            }
+            selected.clear()
+            for (const other of list.children) other.classList.remove('active')
+            selected.add(value)
+            button.classList.add('active')
+          })
+          list.appendChild(button)
+        }
+        block.appendChild(list)
+      }
+
+      const custom = document.createElement('input')
+      custom.type = 'text'
+      custom.className = 'question-custom'
+      custom.placeholder = '其他答案（可留空）'
+      block.appendChild(custom)
+
+      card.appendChild(block)
+      drafts.push({ id: String(question?.id ?? ''), selected, custom })
+    }
+
+    const actions = document.createElement('div')
+    actions.className = 'question-actions'
+
+    const note = document.createElement('span')
+    note.className = 'approval-note'
+    note.textContent = '不选也算回答（跳过）'
+
+    const skip = document.createElement('button')
+    skip.type = 'button'
+    skip.className = 'btn'
+    skip.textContent = '跳过'
+    skip.addEventListener('click', () => { void answerQuestionRequest(view, null) })
+
+    const submit = document.createElement('button')
+    submit.type = 'button'
+    submit.className = 'btn primary'
+    submit.textContent = '提交'
+    submit.addEventListener('click', () => {
+      void answerQuestionRequest(view, drafts.map((draft) => ({
+        id: draft.id,
+        selected: [...draft.selected],
+        ...(draft.custom.value.trim() === '' ? {} : { custom: draft.custom.value.trim() }),
+      })))
+    })
+
+    actions.append(note, skip, submit)
+    card.appendChild(actions)
+  }
+}
+
+/**
+ * 提交一批回答（answers 为 null 表示整批跳过）。
+ * @param {{ id: string, questions?: unknown[] }} view 待回答的批次
+ * @param {Array<{ id: string, selected: string[], custom?: string }> | null} answers
+ */
+async function answerQuestionRequest(view, answers) {
+  const payload = answers !== null && answers.length > 0
+    ? answers
+    : (Array.isArray(view.questions) ? view.questions : []).map((question) => ({
+      id: String(question?.id ?? ''),
+      selected: [],
+    }))
+  try {
+    const response = await fetch('/api/ide/questions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: view.id, answers: payload }),
+    })
+    // 404 表示服务端已经结算（超时/取消），同样把卡片收掉。
+    if (!response.ok && response.status !== 404) throw new Error('HTTP ' + response.status)
+  } catch (error) {
+    console.warn('question answer failed', error)
+    hint('回答提交失败：' + String(error?.message ?? error))
+    return
+  }
+  removeQuestion(view.id)
+}
+
+function pushQuestion(payload) {
+  if (!payload || typeof payload.id !== 'string') return
+  if (questionRequests.some((entry) => entry.id === payload.id)) return
+  questionRequests.push(payload)
+  renderQuestions()
+}
+
+function removeQuestion(id) {
+  const index = questionRequests.findIndex((entry) => entry.id === id)
+  if (index >= 0) questionRequests.splice(index, 1)
+  renderQuestions()
+}
+
+/* ------------------------------------------------------------------ *
+ * 审批窗口
+ * ------------------------------------------------------------------ */
+
+function renderApproval() {
+  const card = approvalCard ?? el('approval')
+  if (card === null) return
+  attachCards()
+  const item = approvals[0]
+  if (!item) {
+    card.hidden = true
+    return
+  }
+  card.hidden = false
+  revealCards()
+  el('apprTool').textContent = item.toolName ?? 'tool'
+  el('apprReason').textContent = item.reason ?? item.displayReason ?? '该操作需要你确认后才能继续。'
+  const call = el('apprCall')
+  call.hidden = typeof item.callId !== 'string' || item.callId === ''
+  call.textContent = item.callId ? '调用 ' + item.callId : ''
+  el('apprNote').textContent = approvals.length > 1
+    ? '还有 ' + (approvals.length - 1) + ' 个待审批 · Esc 拒绝'
+    : 'Esc 拒绝 · 焦点在卡片上时 Enter 允许'
+  if (document.activeElement !== el('apprAllow') && document.activeElement !== el('apprReject')) {
+    el('apprAllow').focus({ preventScroll: true })
+  }
+}
+
+function pushApproval(payload) {
+  if (!payload || typeof payload.id !== 'string') return
+  if (approvals.some((item) => item.id === payload.id)) return
+  approvals.push(payload)
+  renderApproval()
+}
+
+function removeApproval(id) {
+  const index = approvals.findIndex((item) => item.id === id)
+  if (index >= 0) approvals.splice(index, 1)
+  renderApproval()
+}
+
+async function decideApproval(decision) {
+  const item = approvals[0]
+  if (!item || deciding) return
+  deciding = true
+  el('apprAllow').disabled = true
+  el('apprReject').disabled = true
+  try {
+    const res = await fetch('/api/ide/approval', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ requestId: item.id, decision }),
+    })
+    // 404 表示服务端已经结算（超时/取消），同样把卡片收掉。
+    if (!res.ok && res.status !== 404) {
+      console.warn('approval answer failed', res.status)
+    }
+  } catch (error) {
+    console.warn('approval answer failed', error)
+  } finally {
+    deciding = false
+    el('apprAllow').disabled = false
+    el('apprReject').disabled = false
+    removeApproval(item.id)
+  }
+}
+
+el('apprAllow').addEventListener('click', () => decideApproval('allow'))
+el('apprReject').addEventListener('click', () => decideApproval('reject'))
+
+document.addEventListener('keydown', (event) => {
+  if (approvals.length === 0) return
+  const card = el('approval')
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    decideApproval('reject')
+    return
+  }
+  // 只让焦点在卡片内时 Enter 生效，避免在输入框敲回车误批准。
+  if (event.key === 'Enter' && !event.shiftKey && card.contains(document.activeElement)) {
+    event.preventDefault()
+    decideApproval('allow')
+  }
+})
+
+/* ------------------------------------------------------------------ *
+ * SSE 流：主通道；失败时退回轮询
+ * ------------------------------------------------------------------ */
+
+function dispatchSse(block) {
+  let name = 'message'
+  const data = []
+  for (const line of block.split('\n')) {
+    if (line.startsWith(':')) continue
+    if (line.startsWith('event:')) name = line.slice(6).trim()
+    else if (line.startsWith('data:')) data.push(line.slice(5).trimStart())
+  }
+  if (data.length === 0) return
+  let payload
+  try {
+    payload = JSON.parse(data.join('\n'))
+  } catch {
+    return
+  }
+  handleStreamMessage(name, payload)
+}
+
+function handleStreamMessage(name, payload) {
+  if (name === 'snapshot') {
+    const incoming = Array.isArray(payload?.events) ? payload.events : []
+    events = incoming.slice()
+    lastSeq = events.reduce((max, event) => Math.max(max, typeof event?.seq === 'number' ? event.seq : -1), -1)
+    turnOpen = hasOpenTurn(events)
+    live = null
+    updateComposer()
+    stopPolling()
+    setStatus('ok')
+    setFeed('流式')
+    renderThread()
+    pinToBottom()
+    return
+  }
+  if (name === 'event') {
+    ingest(payload)
+    return
+  }
+  if (name === 'assistant') {
+    onFrame(payload)
+    return
+  }
+  if (name === 'approval') {
+    pushApproval(payload)
+    return
+  }
+  if (name === 'approval-resolved') {
+    removeApproval(payload?.id)
+    return
+  }
+  if (name === 'question') {
+    pushQuestion(payload)
+    return
+  }
+  if (name === 'question-resolved') {
+    removeQuestion(payload?.id)
+  }
+}
+
+async function connectStream() {
+  if (!sessionId) return
+  const generation = ++streamGeneration
+  if (streamAbort !== null) streamAbort.abort()
+  const controller = new AbortController()
+  streamAbort = controller
+
+  const url = '/api/ide/stream?sessionId=' + encodeURIComponent(sessionId)
+  try {
+    const response = await fetch(url, { signal: controller.signal, cache: 'no-store' })
+    if (!response.ok || response.body === null) throw new Error('stream HTTP ' + response.status)
+    setFeed('流式')
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (generation !== streamGeneration) return
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let boundary = buffer.indexOf('\n\n')
+      while (boundary >= 0) {
+        const block = buffer.slice(0, boundary)
+        buffer = buffer.slice(boundary + 2)
+        if (block.trim() !== '') dispatchSse(block)
+        boundary = buffer.indexOf('\n\n')
+      }
+    }
+    throw new Error('stream ended')
+  } catch (error) {
+    if (controller.signal.aborted || generation !== streamGeneration) return
+    console.warn('stream unavailable', error)
+    setStatus('err')
+    setFeed('轮询')
+    startPolling()
+    setTimeout(() => {
+      if (generation === streamGeneration) connectStream()
+    }, 3000)
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 轮询：旧服务端 / 流断开时的兜底
+ * ------------------------------------------------------------------ */
+
+function startPolling() {
+  if (pollTimer !== null) return
+  pollTimer = setInterval(() => { poll() }, 1200)
+}
+
+function stopPolling() {
+  if (pollTimer === null) return
+  clearInterval(pollTimer)
+  pollTimer = null
+}
+
+async function poll() {
+  if (polling || !sessionId) return
+  polling = true
+  try {
+    const page = await readPage(sessionId)
+    const records = Array.isArray(page?.records) ? page.records : []
+    let changed = false
+    for (const record of records) {
+      const event = record?.event ?? record
+      if (!event || typeof event.seq !== 'number') continue
+      if (event.seq <= lastSeq) continue
+      events.push(event)
+      lastSeq = event.seq
+      if (event.type === 'turn/start') turnOpen = true
+      if (event.type === 'turn/end') { turnOpen = false; live = null; queueTurnCost(event.data?.turn) }
+      if (event.type === 'assistant/message') live = null
+      changed = true
+    }
+    updateComposer()
+    if (changed) renderThread()
+    if (pollTimer !== null) setStatus('ok')
+  } catch (error) {
+    console.error('poll failed', error)
+    setStatus('err')
+  } finally {
+    polling = false
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 顶栏余额
+ * ------------------------------------------------------------------ */
+
+/** 余额格式化：CNY/USD 用符号，其他币种退化成「币种 数值」。 */
+function formatMoney(value, currency) {
+  const symbols = { CNY: '¥', USD: '$' }
+  const number = Number(value)
+  if (!Number.isFinite(number)) return '—'
+  const symbol = symbols[currency]
+  return (symbol ?? (currency ? currency + ' ' : '')) + number.toFixed(2)
+}
+
+/**
+ * 拉一次账户余额。
+ *
+ * 数据来自 Host 侧新增的 /api/ide/balance：它读 deepseekAccount 服务的钱包
+ * 快照（value = 充值，bonusWallets = 赠送）。未登录或该 profile 没装账号服务
+ * 时接口返回非 ok，这里直接把 chip 藏起来，不在对话区显示错误。
+ */
+let balanceTimer = null
+
+async function refreshBalance() {
+  const chip = el('balance')
+  try {
+    const response = await fetch('/api/ide/balance?t=' + Date.now(), { cache: 'no-store' })
+    if (!response.ok) throw new Error('HTTP ' + response.status)
+    const info = await response.json()
+    if (info?.status !== 'ok') {
+      chip.hidden = true
+      return
+    }
+    chip.hidden = false
+    chip.textContent = ''
+    const label = document.createElement('span')
+    label.textContent = '余额'
+    const amount = document.createElement('span')
+    amount.className = 'b-num'
+    amount.textContent = formatMoney(info.total, info.currency)
+    chip.append(label, amount)
+    chip.title = 'DeepSeek 账户余额'
+      + '\n充值 ' + formatMoney(info.toppedUp, info.currency)
+      + ' · 赠送 ' + formatMoney(info.granted, info.currency)
+      + '\n刷新于 ' + new Date(info.fetchedAt).toLocaleTimeString()
+  } catch (error) {
+    chip.hidden = true
+  }
+}
+
+function startBalancePolling() {
+  if (balanceTimer !== null) return
+  balanceTimer = setInterval(() => { refreshBalance() }, 60_000)
+}
+
+/* ------------------------------------------------------------------ *
+ * 会话 / 发送
+ * ------------------------------------------------------------------ */
+
+function sessionKey() {
+  return 'dsh-ide-session:' + cwd
+}
+
+async function resolveWorkspace() {
+  try {
+    const info = await fetch('/api/ide/context?cwd=' + encodeURIComponent(cwd)).then((r) => r.json())
+    workspaceId = info?.workspaceId ?? null
+  } catch (error) {
+    console.warn('workspace resolve failed', error)
+    workspaceId = null
+  }
+  return workspaceId
+}
+
+async function ensureSession() {
+  await resolveWorkspace()
+  const saved = localStorage.getItem(sessionKey())
+  if (saved) {
+    sessionId = saved
+  } else {
+    // 用 workspaceId 建会话，会话才会归到项目分组下；只传 cwd 会落到「未分组」。
+    const created = await rpc('session/create', {
+      request: workspaceId ? { workspaceId } : { cwd },
+    })
+    sessionId = created.sessionId
+    localStorage.setItem(sessionKey(), sessionId)
+  }
+  sidLabel.textContent = sessionId.slice(-8)
+}
+
+/** 首屏：先拿一次分页快照，旧服务端也能立即显示历史；随后升级到 SSE。 */
+async function loadInitial() {
+  setStatus('ok')
+  const page = await readPage(sessionId)
+  const records = Array.isArray(page?.records) ? page.records : []
+  events = records.map((record) => record?.event ?? record).filter(Boolean)
+  lastSeq = events.reduce((max, event) => Math.max(max, typeof event?.seq === 'number' ? event.seq : -1), -1)
+  turnOpen = hasOpenTurn(events)
+  updateComposer()
+  renderThread()
+  pinToBottom()
+  connectStream()
+  loadModels().catch((error) => console.warn('model catalog failed', error))
+  loadPermission()
+  void refreshQueued()
+  void refreshSessionCost()
+}
+
+/**
+ * 在同一标签页里切换会话：停掉旧 SSE、清空状态、重新拉历史并连新流。
+ * 不刷新页面，也不需要重启 IDE/DSH。
+ */
+async function switchSession(nextId) {
+  if (typeof nextId !== 'string' || nextId === '' || nextId === sessionId) return
+  if (streamAbort !== null) {
+    streamAbort.abort()
+    streamAbort = null
+  }
+  streamGeneration += 1
+  stopPolling()
+  sessionId = nextId
+  localStorage.setItem(sessionKey(), sessionId)
+  sidLabel.textContent = sessionId.slice(-8)
+  events = []
+  lastSeq = -1
+  turnOpen = false
+  live = null
+  approvals.length = 0
+  transcriptImages.clear()
+  pendingItems = []
+  questionRequests = []
+  renderQuestions()
+  renderQueued()
+  renderSessionCost(null)
+  renderApproval()
+  planMode = false
+  paintMode(false)
+  renderLimit = RENDER_LIMIT
+  renderThread()
+  updateComposer()
+  await loadInitial()
+  syncTabsForCurrent()
+}
+
+/**
+ * 新会话：可选先归档当前会话。归档会停掉当前回合（stopActivity），
+ * 不归档时也会取消仍在跑的回合，避免旧会话继续消耗 token。
+ */
+async function startNewSession(archiveCurrent) {
+  if (sessionBusy) return
+  sessionBusy = true
+  closeSessionMenu()
+  try {
+    if (archiveCurrent) {
+      try {
+        await rpc('workspace/archiveSession', {
+          request: { sessionId, stopActivity: true },
+        })
+        rememberArchived(sessionId)
+      } catch (error) {
+        // 归档失败不应阻止用户开新会话，旧会话仍保留。
+        console.warn('archive failed', error)
+      }
+    } else if (turnOpen) {
+      try {
+        await rpc('session/cancel', { request: { sessionId } })
+      } catch (error) {
+        console.warn('cancel before new session failed', error)
+      }
+    }
+    const created = await rpc('session/create', {
+      request: workspaceId ? { workspaceId } : { cwd },
+    })
+    await switchSession(created.sessionId)
+    setStatus('ok')
+  } catch (error) {
+    console.error('new session failed', error)
+    setStatus('err')
+  } finally {
+    sessionBusy = false
+  }
+}
+
+function normalizePath(value) {
+  return String(value ?? '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+function sameProject(item) {
+  return normalizePath(item?.cwd) === normalizePath(cwd)
+}
+
+function relativeTime(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return ''
+  const pad = (value) => String(value).padStart(2, '0')
+  const date = new Date(ms)
+  const now = new Date()
+  if (date.toDateString() === now.toDateString()) {
+    return pad(date.getHours()) + ':' + pad(date.getMinutes())
+  }
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (date.toDateString() === yesterday.toDateString()) return '昨天'
+  return pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+}
+
+async function refreshSessionList() {
+  sessionList.innerHTML = ''
+  const loading = document.createElement('div')
+  loading.className = 'session-empty'
+  loading.textContent = '加载中…'
+  sessionList.appendChild(loading)
+  try {
+    await refreshArchivedIds()
+    const list = await rpc('session/list', { _request: {} })
+    const candidates = (Array.isArray(list?.items) ? list.items : [])
+      .filter((item) => item && typeof item.sessionId === 'string' && sameProject(item))
+      .filter((item) => item.origin !== 'subagent')
+    const active = candidates
+      .filter((item) => !archivedIds.has(item.sessionId) && !serverArchivedIds.has(item.sessionId))
+    const hiddenCount = candidates.length - active.length
+    const items = active
+      .sort((left, right) => (right.updatedAt ?? 0) - (left.updatedAt ?? 0))
+      .slice(0, 8)
+    sessionList.innerHTML = ''
+    if (items.length === 0) {
+      const empty = document.createElement('div')
+      empty.className = 'session-empty'
+      empty.textContent = '还没有会话'
+      sessionList.appendChild(empty)
+      return
+    }
+    for (const item of items) {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.className = 'session-item' + (item.sessionId === sessionId ? ' active' : '')
+      const title = document.createElement('span')
+      title.className = 'title'
+      title.textContent = item.projections?.values?.title ?? '未命名会话'
+      const time = document.createElement('span')
+      time.className = 'time'
+      time.textContent = relativeTime(item.updatedAt)
+      button.append(title, time)
+      button.addEventListener('click', (event) => {
+        event.stopPropagation()
+        closeSessionMenu()
+        switchSession(item.sessionId)
+      })
+      sessionList.appendChild(button)
+    }
+    if (hiddenCount > 0) {
+      const note = document.createElement('div')
+      note.className = 'session-empty'
+      note.textContent = `已隐藏 ${hiddenCount} 个归档会话`
+      sessionList.appendChild(note)
+    }
+  } catch (error) {
+    console.warn('session list failed', error)
+    sessionList.innerHTML = ''
+    const failed = document.createElement('div')
+    failed.className = 'session-empty'
+    failed.textContent = '无法读取会话列表'
+    sessionList.appendChild(failed)
+  }
+}
+
+function openSessionMenu() {
+  sessionDrop.classList.add('open')
+  const rect = typeof sessionDrop.getBoundingClientRect === 'function'
+    ? sessionDrop.getBoundingClientRect()
+    : null
+  if (rect && rect.bottom > 0) {
+    sessionMenu.style.top = Math.round(rect.bottom + 4) + 'px'
+  }
+  refreshSessionList()
+}
+
+function closeSessionMenu() {
+  sessionDrop.classList.remove('open')
+}
+
+/* ------------------------------------------------------------------ *
+ * 会话侧栏 + 标签页 + 运行状态
+ *
+ * 侧栏常驻列出最近会话；点一项就在顶部开一个标签页（最多 6 个）。
+ * 状态点：处理中（蓝色脉冲，来自 session/list 的 running 或当前回合的
+ * turnOpen）、未读（橙色，后台会话 updatedAt 比上次激活时新）。
+ * 标签页、当前页与每页草稿都记在 localStorage。
+ * ------------------------------------------------------------------ */
+const railList = el('railList')
+const sessionRail = el('sessionRail')
+const railMask = el('railMask')
+const railToggle = el('railToggle')
+const railNew = el('railNew')
+const tabsEl = el('tabs')
+
+const TABS_KEY = 'dsh-ide-tabs'
+const MAX_TABS = 6
+const RAIL_LIMIT = 30
+
+/** sid -> { title, running, unread, updatedAt, seenAt } */
+const tabMeta = new Map()
+let openTabs = []
+let railItems = []
+let railTimer = null
+
+function railItemsForCurrent() {
+  return railItems.map((item) => ({
+    ...item,
+    running: item.sessionId === sessionId ? turnOpen : item.running,
+  }))
+}
+
+function saveTabs() {
+  try {
+    localStorage.setItem(TABS_KEY, JSON.stringify({ tabs: openTabs, current: sessionId }))
+  } catch {
+    // 存储不可用时只是不记忆标签页。
+  }
+}
+
+/** 当前会话变化后保证它在标签条里，并刷新标签。 */
+function syncTabsForCurrent() {
+  if (typeof sessionId !== 'string' || sessionId === '') return
+  if (!openTabs.includes(sessionId)) {
+    if (openTabs.length >= MAX_TABS) {
+      const victim = openTabs.find((id) => id !== sessionId)
+      if (victim !== undefined) openTabs.splice(openTabs.indexOf(victim), 1)
+    }
+    openTabs.push(sessionId)
+  }
+  renderTabs()
+  saveTabs()
+}
+
+function tabTitle(session) {
+  const meta = tabMeta.get(session)
+  if (meta !== undefined && typeof meta.title === 'string' && meta.title !== '') return meta.title
+  return '会话 ' + session.slice(-8)
+}
+
+function makeStatusDot(session, meta, isCurrent) {
+  const dot = document.createElement('span')
+  dot.className = 'sdot'
+  const running = isCurrent ? turnOpen : meta?.running === true
+  if (running) {
+    dot.classList.add('running')
+  } else if (pendingQuestions.has(session)) {
+    // 有待回答的提问：红点优先于未读，用户才知道该回哪一条。
+    dot.classList.add('pending')
+    dot.title = '这条会话有待回答的提问'
+  } else if (meta?.unread === true && !isCurrent) {
+    dot.classList.add('unread')
+  }
+  return dot
+}
+
+function renderTabs() {
+  tabsEl.innerHTML = ''
+  tabsEl.hidden = openTabs.length === 0
+  for (const session of openTabs) {
+    const meta = tabMeta.get(session)
+    const isCurrent = session === sessionId
+    const tab = document.createElement('button')
+    tab.type = 'button'
+    tab.className = 'tab' + (isCurrent ? ' active' : '')
+    tab.dataset.session = session
+    tab.title = tabTitle(session)
+    const label = document.createElement('span')
+    label.className = 'tab-title'
+    label.textContent = tabTitle(session)
+    const close = document.createElement('span')
+    close.className = 'tab-close'
+    close.textContent = '×'
+    close.title = '关闭标签（不删除会话）'
+    close.addEventListener('click', (event) => {
+      event.stopPropagation()
+      closeTab(session)
+    })
+    tab.append(makeStatusDot(session, meta, isCurrent), label, close)
+    tab.addEventListener('click', () => { void activateTab(session) })
+    tabsEl.appendChild(tab)
+  }
+}
+
+function renderRail() {
+  const items = railItemsForCurrent().slice(0, RAIL_LIMIT)
+  railList.innerHTML = ''
+  if (items.length === 0) {
+    const note = document.createElement('div')
+    note.className = 'rail-note'
+    note.textContent = '还没有会话'
+    railList.appendChild(note)
+    return
+  }
+  for (const item of items) {
+    const meta = tabMeta.get(item.sessionId)
+    const isCurrent = item.sessionId === sessionId
+    const row = document.createElement('button')
+    row.type = 'button'
+    row.className = 'rail-item' + (isCurrent ? ' active' : '')
+    row.title = item.title
+    const label = document.createElement('span')
+    label.className = 't'
+    label.textContent = item.title
+    const time = document.createElement('span')
+    time.className = 'h'
+    time.textContent = relativeTime(item.updatedAt)
+    row.append(makeStatusDot(item.sessionId, meta, isCurrent), label, time)
+    row.addEventListener('click', () => { void openTab(item.sessionId, item.title) })
+    railList.appendChild(row)
+  }
+}
+
+/** 拉一次会话列表：刷新侧栏、标签标题与未读状态。 */
+async function refreshRail() {
+  try {
+    const list = await rpc('session/list', { _request: {} })
+    const items = (Array.isArray(list?.items) ? list.items : [])
+      .filter((item) => item !== null && typeof item.sessionId === 'string' && sameProject(item))
+      .filter((item) => item.origin !== 'subagent')
+      .map((item) => ({
+        sessionId: item.sessionId,
+        title: item.projections?.values?.title ?? (item.blank === true ? '新会话' : '未命名会话'),
+        updatedAt: Number(item.updatedAt) || 0,
+        running: item.running === true,
+        blank: item.blank === true,
+        hasTitle: (item.projections?.values?.title ?? null) !== null,
+        lastPromptAt: item.projections?.values?.sessionListMetadata?.lastPromptAt ?? null,
+      }))
+      .sort((left, right) => right.updatedAt - left.updatedAt)
+    // 不列空会话：
+    //  - blank === true：刚建、未发言的会话（桌面端也不显示）
+    //  - 从没发过消息且没有标题：实测有 blank:false 但 session/page 记录为 0 的"僵尸会话"，
+    //    打开就是空白，压在列表里只会碍事
+    // 标签页仍需要它们的标题/状态，所以 byId 保留全量。
+    railItems = items.filter((item) => item.blank !== true
+      && !(item.hasTitle === false && item.lastPromptAt === null))
+    const byId = new Map(items.map((item) => [item.sessionId, item]))
+    for (const session of openTabs) {
+      const item = byId.get(session)
+      const meta = tabMeta.get(session) ?? {}
+      if (item !== undefined) {
+        meta.title = item.title
+        meta.running = item.running
+        meta.updatedAt = item.updatedAt
+      }
+      if (meta.seenAt === undefined) meta.seenAt = meta.updatedAt ?? 0
+      if (session === sessionId) {
+        meta.unread = false
+        meta.seenAt = meta.updatedAt ?? meta.seenAt
+      } else if ((meta.updatedAt ?? 0) > meta.seenAt) {
+        meta.unread = true
+      }
+      tabMeta.set(session, meta)
+    }
+    renderTabs()
+    renderRail()
+  } catch (error) {
+    console.warn('session rail failed', error)
+    railList.innerHTML = ''
+    const note = document.createElement('div')
+    note.className = 'rail-note'
+    note.textContent = '无法读取会话列表'
+    railList.appendChild(note)
+  }
+}
+
+async function activateTab(session) {
+  if (!openTabs.includes(session)) return
+  const meta = tabMeta.get(session)
+  if (meta !== undefined) {
+    meta.unread = false
+    meta.seenAt = meta.updatedAt ?? Date.now()
+  }
+  if (session !== sessionId) {
+    if (typeof sessionId === 'string' && sessionId !== '') saveDraft(sessionId, input.value)
+    await switchSession(session)
+    input.value = loadDraft(session)
+    autoGrowInput()
+  }
+  renderTabs()
+  renderRail()
+  saveTabs()
+  void pushWatch()
+}
+
+async function openTab(session, title) {
+  if (!openTabs.includes(session)) {
+    if (openTabs.length >= MAX_TABS) {
+      const victim = openTabs.find((id) => id !== sessionId)
+      if (victim !== undefined) openTabs.splice(openTabs.indexOf(victim), 1)
+    }
+    openTabs.push(session)
+  }
+  if (typeof title === 'string' && title !== '') {
+    const meta = tabMeta.get(session) ?? {}
+    meta.title = title
+    tabMeta.set(session, meta)
+  }
+  await activateTab(session)
+  closeRail()
+}
+
+function closeTab(session) {
+  const index = openTabs.indexOf(session)
+  if (index < 0) return
+  openTabs.splice(index, 1)
+  if (session === sessionId) {
+    const next = openTabs[index] ?? openTabs[index - 1]
+    if (next !== undefined) {
+      void activateTab(next)
+      return
+    }
+  }
+  renderTabs()
+  renderRail()
+  saveTabs()
+  void pushWatch()
+}
+
+/** 面板启动后恢复标签页；当前会话始终在标签里。 */
+async function initTabs() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TABS_KEY) ?? 'null')
+    if (saved !== null && Array.isArray(saved.tabs)) {
+      openTabs = saved.tabs.filter((id) => typeof id === 'string' && id !== '').slice(0, MAX_TABS)
+    }
+  } catch {
+    // 坏的存储值按"没有标签"处理。
+  }
+  if (typeof sessionId === 'string' && sessionId !== '' && !openTabs.includes(sessionId)) {
+    if (openTabs.length >= MAX_TABS) openTabs.shift()
+    openTabs.push(sessionId)
+  }
+  renderTabs()
+  renderRail()
+  saveTabs()
+  closeRail()
+  void pushWatch()
+  void refreshRail()
+  if (railTimer === null) {
+    railTimer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void refreshRail()
+        void pushWatch()
+      }
+    }, 10_000)
+  }
+}
+
+/** sid -> 待回答提问数量；由 Host 的 watch 接口回填，用于红点。 */
+const pendingQuestions = new Map()
+const QUESTIONS_WATCH_PATH = '/api/ide/questions/watch'
+
+/**
+ * 把打开的标签上报给 Host。
+ *
+ * 不报的话，切到别的会话时 Host 就认为没人看这条会话，它之后的提问会被
+ * 桌面端答问器接走——面板再也看不到，切回来也不会补发。
+ * 同时回填 pendingQuestions，让标签/侧栏显示"等待回答"的红点。
+ */
+async function pushWatch() {
+  const ids = [...new Set([
+    ...openTabs,
+    ...(typeof sessionId === 'string' && sessionId !== '' ? [sessionId] : []),
+  ])]
+  try {
+    const response = await fetch(QUESTIONS_WATCH_PATH, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      // visible 决定审批归谁：面板在前台才接管，否则交回桌面端。
+      body: JSON.stringify({ sessionIds: ids, visible: !document.hidden && document.hasFocus() }),
+    })
+    if (!response.ok) return
+    const payload = await response.json()
+    pendingQuestions.clear()
+    for (const item of Array.isArray(payload?.pending) ? payload.pending : []) {
+      if (typeof item?.sessionId === 'string') pendingQuestions.set(item.sessionId, Number(item.count) || 1)
+    }
+    renderTabs()
+    renderRail()
+  } catch (error) {
+    // Host 还没重启（没有这个路由）时静默：状态点退化为无红点。
+  }
+}
+
+/** 焦点或可见性一变就重新上报，审批不会因为延迟跑到错的一边。 */
+let watchTimer = null
+function scheduleWatch(delay = 120) {
+  if (watchTimer !== null) clearTimeout(watchTimer)
+  watchTimer = setTimeout(() => { watchTimer = null; void pushWatch() }, delay)
+}
+window.addEventListener('focus', () => { scheduleWatch() })
+window.addEventListener('blur', () => { scheduleWatch() })
+window.addEventListener('pageshow', () => { scheduleWatch() })
+document.addEventListener('visibilitychange', () => { scheduleWatch() })
+
+/** 每页草稿：按会话存在 localStorage，切标签与刷新都不丢。 */
+const DRAFT_PREFIX = 'dsh-ide-draft:'
+
+function loadDraft(session) {
+  try {
+    return localStorage.getItem(DRAFT_PREFIX + session) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function saveDraft(session, text) {
+  if (typeof session !== 'string' || session === '') return
+  try {
+    if (text === '') localStorage.removeItem(DRAFT_PREFIX + session)
+    else localStorage.setItem(DRAFT_PREFIX + session, text)
+  } catch {
+    // 存储不可用时只是不记忆草稿。
+  }
+}
+
+function openRail() {
+  sessionRail.classList.add('open')
+  railMask.classList.add('open')
+  void refreshRail()
+}
+
+function closeRail() {
+  sessionRail.classList.remove('open')
+  railMask.classList.remove('open')
+}
+
+railToggle.addEventListener('click', closeRail)
+railMask.addEventListener('click', closeRail)
+railNew.addEventListener('click', () => {
+  closeRail()
+  void startNewSession(false)
+})
+
+/* 快捷键：Ctrl+Shift+E 开关会话抽屉，Ctrl+Tab / Ctrl+Shift+Tab 切标签。 */
+document.addEventListener('keydown', (event) => {
+  if (!(event.ctrlKey || event.metaKey)) return
+  if (event.key === 'Tab') {
+    event.preventDefault()
+    if (openTabs.length < 2) return
+    const index = openTabs.indexOf(sessionId)
+    if (index < 0) return
+    const step = event.shiftKey ? openTabs.length - 1 : 1
+    void activateTab(openTabs[(index + step) % openTabs.length])
+    return
+  }
+  if (event.shiftKey && (event.key === 'E' || event.key === 'e')) {
+    event.preventDefault()
+    if (sessionRail.classList.contains('open')) closeRail()
+    else openRail()
+  }
+})
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && sessionRail.classList.contains('open')) closeRail()
+})
+
+/* ------------------------------------------------------------------ *
+ * 附件：Ctrl+V 粘贴、拖入窗口、或点「附件」选文件
+ *
+ * DSH 的 session/prompt 只接受三种 content part：
+ *   { type:'text',  text }
+ *   { type:'image', mediaType, data(base64), name? }  —— Host 收到后自己落盘
+ *   { type:'file',  receiptId }                       —— 必须先 POST 到
+ *                                                        /api/session/uploadFileBinary 换 receipt
+ * 所以图片走内联 base64，其它文件走上传换 receipt；不含这三种的格式一律当普通文件。
+ * ------------------------------------------------------------------ */
+
+/** Host 只接受这四种栅格图；其它 image/* 先转成 PNG 再按图片发。 */
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+
+/** 待发送附件，按加入顺序；发送成功后清空。 */
+let drafts = []
+let draftSeq = 0
+let hintTimer = null
+/** 会话气泡里的图片缓存：attachmentId -> data URL | 'pending' | 'failed'。 */
+const transcriptImages = new Map()
+
+function hint(text) {
+  if (hintTimer !== null) {
+    clearTimeout(hintTimer)
+    hintTimer = null
+  }
+  attachHint.textContent = text
+  attachHint.hidden = text === ''
+  if (text === '') return
+  hintTimer = setTimeout(() => {
+    attachHint.hidden = true
+    attachHint.textContent = ''
+    hintTimer = null
+  }, 6000)
+}
+
+function formatBytes(bytes) {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return ''
+  if (bytes < 1024) return bytes + ' B'
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(bytes < 10240 ? 1 : 0) + ' KB'
+  return (bytes / 1024 / 1024).toFixed(1) + ' MB'
+}
+
+/** FileReader 的 data URL 去掉前缀就是 Host 要的 canonical base64。 */
+function readBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const url = String(reader.result ?? '')
+      resolve(url.slice(url.indexOf(',') + 1))
+    }
+    reader.onerror = () => reject(reader.error ?? new Error('读取文件失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+/** bmp/svg/avif 之类：画到 canvas 再导 PNG，避开 Host 的 UNSUPPORTED_IMAGE_TYPE。 */
+async function toPng(file) {
+  if (typeof createImageBitmap !== 'function') throw new Error('当前环境无法转换该图片格式')
+  const bitmap = await createImageBitmap(file)
+  const canvas = document.createElement('canvas')
+  canvas.width = bitmap.width
+  canvas.height = bitmap.height
+  canvas.getContext('2d').drawImage(bitmap, 0, 0)
+  const blob = await new Promise((resolve, reject) => {
+    canvas.toBlob((value) => (value ? resolve(value) : reject(new Error('图片转换失败'))), 'image/png')
+  })
+  const stem = (file.name || 'image').replace(/\.[^.\\/]+$/, '') || 'image'
+  return new File([blob], stem + '.png', { type: 'image/png' })
+}
+
+/** 上传一个普通文件，拿到本会话可用的 receipt；HTTP 200 里 ok=false 也算失败。 */
+async function uploadDraftFile(draft) {
+  if (sessionId === null) throw new Error('会话还没准备好')
+  const query = new URLSearchParams({ sessionId, name: draft.name })
+  const response = await fetch('/api/session/uploadFileBinary?' + query.toString(), {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: draft.file,
+  })
+  let parsed = null
+  try {
+    parsed = await response.json()
+  } catch (error) {
+    parsed = null
+  }
+  if (parsed !== null && parsed.ok === false) {
+    throw new Error(parsed.error?.message ?? '上传被拒绝')
+  }
+  if (!response.ok) throw new Error('上传失败 HTTP ' + response.status)
+  const receiptId = parsed?.value?.receiptId
+  if (typeof receiptId !== 'string' || receiptId === '') throw new Error('上传响应里没有 receiptId')
+  return receiptId
+}
+
+function revokePreview(draft) {
+  if (typeof draft.previewUrl === 'string') {
+    try {
+      URL.revokeObjectURL(draft.previewUrl)
+    } catch (error) {
+      // 已经释放过就忽略。
+    }
+  }
+  draft.previewUrl = undefined
+}
+
+/** 读像素/上传字节都在这里；状态变化后重画附件栏。 */
+async function prepareDraft(draft) {
+  try {
+    if (draft.file.type.startsWith('image/') && !IMAGE_TYPES.has(draft.file.type)) {
+      try {
+        draft.file = await toPng(draft.file)
+        draft.name = draft.file.name
+      } catch (error) {
+        // 转不了就退化成普通文件上传，至少让模型能读到原文件。
+        console.warn('image convert failed', error)
+      }
+    }
+    draft.kind = IMAGE_TYPES.has(draft.file.type) ? 'image' : 'file'
+    draft.name = draft.name || draft.file.name || 'file'
+    draft.total = draft.file.size
+    if (draft.kind === 'image') {
+      draft.previewUrl = URL.createObjectURL(draft.file)
+      renderAttachments()
+      draft.data = await readBase64(draft.file)
+      draft.status = 'ready'
+    } else {
+      draft.status = 'uploading'
+      renderAttachments()
+      draft.receiptId = await uploadDraftFile(draft)
+      draft.status = 'ready'
+    }
+  } catch (error) {
+    draft.status = 'error'
+    draft.error = String(error?.message ?? error)
+    console.warn('attachment failed', draft.name, error)
+  }
+  renderAttachments()
+}
+
+/**
+ * 把一批 File 加进待发送附件。图片留在本地（发送时内联 base64），
+ * 其它文件立刻上传；两者都以 chip 形式出现在输入框下方。
+ */
+function addFiles(list) {
+  const files = Array.from(list ?? [])
+  if (files.length === 0) {
+    hint('没有读到文件内容：这个环境可能没把剪贴板/拖拽里的文件交给页面，试试「粘贴」或「附件」按钮')
+    return
+  }
+  hint('')
+  for (const file of files) {
+    if (!(file instanceof Blob) || file.size === 0) {
+      hint('「' + (file.name || '文件') + '」是空文件或文件夹，暂不支持')
+      continue
+    }
+    const draft = {
+      id: 'draft-' + (++draftSeq),
+      file,
+      name: file.name || (file.type === 'image/png' ? '粘贴的图片.png' : 'file'),
+      kind: 'file',
+      status: 'reading',
+      loaded: 0,
+      total: file.size,
+      error: '',
+    }
+    drafts.push(draft)
+    void prepareDraft(draft)
+  }
+  renderAttachments()
+}
+
+function removeDraft(id) {
+  const index = drafts.findIndex((draft) => draft.id === id)
+  if (index < 0) return
+  revokePreview(drafts[index])
+  drafts.splice(index, 1)
+  hint('')
+  renderAttachments()
+}
+
+function clearDrafts() {
+  for (const draft of drafts) revokePreview(draft)
+  drafts = []
+  renderAttachments()
+}
+
+/** 还差一步没准备好的附件（读取中/上传中）。 */
+function draftsPending() {
+  return drafts.some((draft) => draft.status === 'reading' || draft.status === 'uploading')
+}
+
+/** 能直接发出去的 content part，顺序与附件栏一致（DSH 也是附件在前、正文在后）。 */
+function draftParts() {
+  const parts = []
+  for (const draft of drafts) {
+    if (draft.status !== 'ready') continue
+    if (draft.kind === 'image') {
+      parts.push({
+        type: 'image',
+        mediaType: draft.file.type,
+        data: draft.data,
+        ...(draft.name === '' ? {} : { name: draft.name }),
+      })
+    } else {
+      parts.push({ type: 'file', receiptId: draft.receiptId })
+    }
+  }
+  return parts
+}
+
+function renderAttachments() {
+  attachmentsEl.innerHTML = ''
+  attachmentsEl.hidden = drafts.length === 0
+  for (const draft of drafts) {
+    const chip = document.createElement('div')
+    chip.className = 'attach'
+    chip.dataset.status = draft.status
+
+    if (draft.kind === 'image' && draft.previewUrl !== undefined) {
+      const thumb = document.createElement('img')
+      thumb.className = 'thumb'
+      thumb.src = draft.previewUrl
+      thumb.alt = draft.name
+      chip.appendChild(thumb)
+    } else {
+      const icon = document.createElement('span')
+      icon.className = 'ico'
+      icon.textContent = draft.kind === 'image' ? '🖼' : '📄'
+      chip.appendChild(icon)
+    }
+
+    const name = document.createElement('span')
+    name.className = 'name'
+    name.textContent = draft.name
+    chip.appendChild(name)
+
+    const meta = document.createElement('span')
+    meta.className = 'meta'
+    meta.textContent = draft.status === 'error' ? '失败'
+      : draft.status === 'uploading' ? '上传中'
+        : draft.status === 'reading' ? '准备中'
+          : formatBytes(draft.file.size)
+    chip.appendChild(meta)
+
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.className = 'x'
+    remove.textContent = '×'
+    remove.title = '移除'
+    remove.addEventListener('click', (event) => {
+      event.stopPropagation()
+      removeDraft(draft.id)
+    })
+    chip.appendChild(remove)
+
+    chip.title = draft.status === 'error'
+      ? draft.name + '\n' + draft.error
+      : draft.name + (draft.status === 'ready' ? '' : '\n处理中…')
+    attachmentsEl.appendChild(chip)
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * 宿主剪贴板兜底
+ *
+ * IDEA 的 JCEF 并不总是把剪贴板里的图片/文件交给页面（clipboardData.files
+ * 为空，甚至粘贴事件带来的只是一个空字符串），所以再留一条路：让 Host 侧
+ * 读系统剪贴板（GET /api/ide/clipboard），页面把 base64 变回 File 再走同一套
+ * 附件流程。这条路的代价是改过 ui-server.js 后要重启一次桌面端。
+ * ------------------------------------------------------------------ */
+
+function base64ToBytes(base64) {
+  const binary = atob(base64)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+  return bytes
+}
+
+let hostClipboardBusy = false
+
+/**
+ * 读一次系统剪贴板并加入待发送附件。
+ * @param {boolean} quiet empty 时不提示（Ctrl+V 自动兜底时用，免得打扰文本粘贴）
+ * @returns {Promise<boolean>} 是否真的加进了附件
+ */
+async function pasteFromHostClipboard(quiet = false) {
+  if (hostClipboardBusy) return false
+  hostClipboardBusy = true
+  if (!quiet) hint('正在读取系统剪贴板…')
+  try {
+    const response = await fetch('/api/ide/clipboard?t=' + Date.now(), { cache: 'no-store' })
+    if (response.status === 404) {
+      hint('剪贴板通道还没启用：重启一次 DSH 桌面端后再试')
+      return false
+    }
+    if (!response.ok) throw new Error('HTTP ' + response.status)
+    const result = await response.json()
+    if (result?.kind === 'image' && typeof result.data === 'string') {
+      const mediaType = typeof result.mediaType === 'string' ? result.mediaType : 'image/png'
+      const file = new File([base64ToBytes(result.data)], result.name || '剪贴板截图.png', { type: mediaType })
+      addFiles([file])
+      hint('')
+      return true
+    }
+    if (result?.kind === 'files' && Array.isArray(result.files) && result.files.length > 0) {
+      const files = []
+      for (const entry of result.files) {
+        if (typeof entry?.data !== 'string') continue
+        files.push(new File([base64ToBytes(entry.data)], entry.name ?? 'file', {
+          type: typeof entry.mediaType === 'string' ? entry.mediaType : '',
+        }))
+      }
+      if (files.length === 0) {
+        hint('剪贴板里的文件读不出来')
+        return false
+      }
+      addFiles(files)
+      hint('')
+      return true
+    }
+    if (result?.kind === 'unsupported') {
+      hint('这个系统不支持从 Host 读剪贴板')
+      return false
+    }
+    if (result?.kind === 'empty') {
+      hint(quiet ? '' : '剪贴板里没有图片或文件')
+      return false
+    }
+    hint('读取剪贴板失败' + (result?.message ? '：' + result.message : ''))
+    return false
+  } catch (error) {
+    hint('读取剪贴板失败：' + String(error?.message ?? error))
+    return false
+  } finally {
+    hostClipboardBusy = false
+  }
+}
+
+/* 粘贴：图片或复制自资源管理器的文件都会出现在 clipboardData.files 里。
+   文本框自己只处理纯文本，所以这里统一接管带文件的粘贴；拿不到文件时按
+   「宿主没交付」处理，转去问 Host 的剪贴板。
+   JCEF 里粘贴截图的表现就是 clipboardData 存在、但既没有文件也没有文字。 */
+document.addEventListener('paste', (event) => {
+  const data = event.clipboardData
+  const files = Array.from(data?.files ?? [])
+  if (files.length > 0) {
+    event.preventDefault()
+    addFiles(files)
+    return
+  }
+  const types = data === null || data === undefined ? [] : Array.from(data.types ?? [])
+  const text = data === null || data === undefined ? '' : (data.getData('text/plain') ?? '')
+  // 空粘贴 = 几乎可以确定是宿主没把内容交给页面，自动兜底且不打扰。
+  const looksEmpty = text === ''
+    && (types.length === 0 || types.includes('Files') || (types.length === 1 && types[0] === 'text/plain'))
+  if (!looksEmpty) return
+  event.preventDefault()
+  void pasteFromHostClipboard(true)
+})
+
+/* 显式入口：不依赖任何键盘事件被转发。 */
+pasteBtn.addEventListener('click', () => { void pasteFromHostClipboard(false) })
+
+document.addEventListener('keydown', (event) => {
+  if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) return
+  if (event.key !== 'V' && event.key !== 'v') return
+  event.preventDefault()
+  void pasteFromHostClipboard(false)
+})
+
+/* 拖入：只在拖着文件时接管，避免干扰页面内的普通拖动。 */
+function hasFileDrag(event) {
+  const types = event.dataTransfer?.types
+  return types !== undefined && Array.from(types).includes('Files')
+}
+
+let dragDepth = 0
+
+document.addEventListener('dragenter', (event) => {
+  if (!hasFileDrag(event)) return
+  event.preventDefault()
+  dragDepth += 1
+  dropOverlay.classList.add('on')
+})
+
+document.addEventListener('dragover', (event) => {
+  if (!hasFileDrag(event)) return
+  event.preventDefault()
+  if (event.dataTransfer !== null && event.dataTransfer !== undefined) event.dataTransfer.dropEffect = 'copy'
+})
+
+document.addEventListener('dragleave', (event) => {
+  if (!hasFileDrag(event)) return
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) dropOverlay.classList.remove('on')
+})
+
+document.addEventListener('drop', (event) => {
+  if (!hasFileDrag(event)) return
+  event.preventDefault()
+  dragDepth = 0
+  dropOverlay.classList.remove('on')
+  addFiles(event.dataTransfer?.files ?? [])
+})
+
+pickBtn.addEventListener('click', () => { filePicker.click() })
+filePicker.addEventListener('change', () => {
+  addFiles(filePicker.files ?? [])
+  filePicker.value = ''
+})
+
+/* 历史消息里的图片：按 attachmentId 懒加载一次，失败就只留文件名。 */
+function bytesToBase64String(value) {
+  if (typeof value === 'string') return value
+  if (value instanceof Uint8Array) {
+    let binary = ''
+    for (let index = 0; index < value.length; index += 1) binary += String.fromCharCode(value[index])
+    return btoa(binary)
+  }
+  if (Array.isArray(value)) return bytesToBase64String(Uint8Array.from(value))
+  if (value && typeof value === 'object' && value.type === 'Buffer' && Array.isArray(value.data)) {
+    return bytesToBase64String(Uint8Array.from(value.data))
+  }
+  return ''
+}
+
+function paintTranscriptImage(image, attachment) {
+  const key = String(attachment?.attachmentId ?? '')
+  const cached = transcriptImages.get(key)
+  const show = (url) => {
+    image.src = url
+    image.dataset.state = 'ready'
+  }
+  if (typeof cached === 'string' && cached !== 'pending') {
+    show(cached)
+    return
+  }
+  image.dataset.state = 'loading'
+  if (cached === 'pending' || cached === 'failed') return
+  transcriptImages.set(key, 'pending')
+  rpc('session/attachment', { request: { sessionId, attachment } })
+    .then((value) => {
+      const base64 = bytesToBase64String(value?.data)
+      if (base64 === '') throw new Error('empty image data')
+      const mediaType = value?.attachment?.mediaType ?? attachment?.mediaType ?? 'image/png'
+      const url = 'data:' + mediaType + ';base64,' + base64
+      transcriptImages.set(key, url)
+      show(url)
+    })
+    .catch((error) => {
+      transcriptImages.set(key, 'failed')
+      image.dataset.state = 'failed'
+      image.title = (attachment?.name ?? '图片') + '（读取失败）'
+      console.warn('transcript image failed', key, error)
+    })
+}
+
+/* ------------------------------------------------------------------ *
+ * 排队中 / 插话中的消息
+ *
+ * 回合运行时 `session/prompt` 不会立刻产生 user/message 事件，Host 先把消息
+ * 放进 Agent 的 inbox（nextTurn / nextStep），等回合结束才依次落库。面板原来
+ * 只渲染事件，所以这段时间界面一片空白，看起来像「没发出去」。
+ *
+ * `session/state` 能读到这份 inbox 快照（queue: SessionQueuedItem[]），
+ * 每项带 placement：queued=排队、steering=插话、context=注入的上下文。
+ * ------------------------------------------------------------------ */
+
+/** 当前 inbox 快照（已去掉 context，只留用户可见的两类）。 */
+let pendingItems = []
+let queueRequest = 0
+let queueTimer = null
+
+function queuedSummaryOf(item) {
+  const parts = Array.isArray(item?.content) ? item.content : []
+  const text = parts
+    .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('')
+    .trim()
+  const attachments = parts.filter((part) => part?.type === 'image' || part?.type === 'file').length
+  return { text, attachments }
+}
+
+function renderQueued() {
+  const visible = pendingItems.filter((item) => item.placement !== 'context')
+  queuedBox.hidden = visible.length === 0
+  queuedBox.title = '回合结束后依次发送；点「插话」可立即注入当前回合'
+  queuedList.innerHTML = ''
+  if (visible.length === 0) return
+
+  const steering = visible.filter((item) => item.placement === 'steering').length
+  const queued = visible.length - steering
+  queuedLabel.textContent = queued === 0
+    ? '插话中 ' + steering + ' 条'
+    : '排队中 ' + queued + ' 条' + (steering > 0 ? '，插话 ' + steering + ' 条' : '')
+
+  visible.forEach((item, index) => {
+    const row = document.createElement('div')
+    row.className = 'queued-item'
+
+    const order = document.createElement('span')
+    order.className = 'idx'
+    order.textContent = String(index + 1) + '.'
+
+    const body = document.createElement('div')
+    body.className = 'text'
+    const { text, attachments } = queuedSummaryOf(item)
+    if (text === '' && attachments === 0) body.textContent = '（无文本内容）'
+    else body.textContent = (text === '' ? '（附件）' : text) + (attachments > 0 ? '  📎' + attachments : '')
+    body.title = text
+
+    // 只有排队项能改成插话；插话项已经在当前回合里了。
+    if (item.placement === 'queued') {
+      const steer = document.createElement('button')
+      steer.type = 'button'
+      steer.className = 'queued-steer'
+      steer.textContent = '插话'
+      steer.title = '把这条从排队改成插话：注入当前回合的下一步，不再等回合结束（等同「插话」按钮）'
+      steer.addEventListener('click', () => { void steerQueuedItem(item.id) })
+      row.append(order, body, steer)
+    } else {
+      row.append(order, body)
+    }
+
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.className = 'x'
+    remove.textContent = '×'
+    remove.title = '从队列里移除'
+    remove.addEventListener('click', () => { void removeQueuedItem(item.id) })
+    row.appendChild(remove)
+
+    queuedList.appendChild(row)
+  })
+}
+
+/** 拉一次 inbox 快照；并发调用只保留最后一次结果。 */
+async function refreshQueued() {
+  if (sessionId === null) return
+  const request = ++queueRequest
+  try {
+    const state = await rpc('session/state', { request: { sessionId } })
+    if (request !== queueRequest) return
+    pendingItems = Array.isArray(state?.queue) ? state.queue : []
+    renderQueued()
+  } catch (error) {
+    // 会话可能已被切走/归档；下一次事件再试，不打扰用户。
+    console.warn('queue read failed', error)
+  }
+}
+
+/** 事件密集时合并成一次读取。 */
+function scheduleQueuedRefresh(delay = 150) {
+  if (queueTimer !== null) clearTimeout(queueTimer)
+  queueTimer = setTimeout(() => {
+    queueTimer = null
+    void refreshQueued()
+  }, delay)
+}
+
+async function removeQueuedItem(itemId) {
+  try {
+    await rpc('session/updateQueue', {
+      request: { sessionId, itemId, action: { kind: 'remove' } },
+    })
+    scheduleQueuedRefresh(0)
+  } catch (error) {
+    hint('从队列移除失败：' + String(error?.message ?? error))
+  }
+}
+
+/**
+ * 把一条排队指令改成插话（steering）：注入当前回合的下一步，不再等回合结束。
+ * Host 只允许回合仍在运行时这么做，否则回 session/steer-unavailable。
+ */
+async function steerQueuedItem(itemId) {
+  try {
+    await rpc('session/updateQueue', {
+      request: { sessionId, itemId, action: { kind: 'steer' } },
+    })
+    scheduleQueuedRefresh(0)
+  } catch (error) {
+    const message = String(error?.message ?? error)
+    hint(message.includes('steer-unavailable')
+      ? '这条没能改成插话：当前回合已经结束，它会按排队顺序发出去'
+      : '改成插话失败：' + message)
+  }
+}
+
+async function send() {
+  await submit('queue')
+}
+
+/** 插话：把这条消息注入正在进行的回合，而不是排队到下一轮。 */
+async function steer() {
+  if (!turnOpen) return
+  await submit('steer')
+}
+
+/**
+ * One prompt submission.
+ *
+ * @param {'queue'|'steer'} mode queue starts/queues a turn; steer injects into
+ *   the running turn so the user can redirect it without waiting.
+ */
+async function submit(mode) {
+  const text = input.value.trim()
+  const parts = draftParts()
+  if (busy) return
+  // 只有附件没有正文也算一次正常发送（DSH 允许 content 里没有 text part）。
+  if (text === '' && parts.length === 0) return
+  if (draftsPending()) {
+    hint('附件还在准备/上传，稍等一下再发')
+    return
+  }
+  if (drafts.some((draft) => draft.status === 'error')) {
+    hint('有附件没能加上，先点 × 去掉它再发送')
+    return
+  }
+  busy = true
+  updateComposer()
+  try {
+    // Plan 模式没有服务端开关：DSH 的 /plan 是客户端命令，API 不接受。
+    // 这里用一条明确的指令约束模型只出方案，服务端另有 tools.guard 硬拦。
+    const text2 = planMode ? PLAN_PREFIX + text : text
+    await promptParts(text2, mode, parts)
+    input.value = ''
+    saveDraft(sessionId, '')
+    autoGrowInput()
+    clearDrafts()
+    hint('')
+    scheduleQueuedRefresh(200)
+    if (pollTimer !== null) await poll()
+  } catch (error) {
+    console.error(mode + ' failed', error)
+    setStatus('err')
+    hint('发送失败：' + String(error?.message ?? error))
+  } finally {
+    busy = false
+    updateComposer()
+  }
+}
+
+/** 只发文字（Plan→Act 的续跑指令等）走这个。 */
+async function promptText(text, mode = 'queue') {
+  return promptParts(text, mode, [])
+}
+
+/**
+ * One `session/prompt` request; callers own the busy flag.
+ * @param {string} text injected/visible prompt text (may be empty when attachments exist)
+ * @param {'queue'|'steer'} mode queue starts/queues a turn; steer injects into the running one
+ * @param {Array<object>} attachments image/file parts, sent before the text part
+ */
+async function promptParts(text, mode = 'queue', attachments = []) {
+  await rpc('session/prompt', {
+    request: {
+      requestId: 'req-' + crypto.randomUUID(),
+      sessionId,
+      mode,
+      content: [...attachments, ...(text === '' ? [] : [{ type: 'text', text }])],
+    },
+  })
+}
+
+let catalog = null
+let currentProvider = 'deepseek-account'
+let currentModel = 'deepseek-flash'
+let currentEffort = 'max'
+
+function findModel(provider, model) {
+  for (const group of catalog?.groups ?? []) {
+    if (group.id !== provider) continue
+    for (const item of group.models ?? []) {
+      if (item.id === model) return item
+    }
+  }
+  return null
+}
+
+function renderEfforts(model) {
+  const menu = el('effortMenu')
+  menu.innerHTML = ''
+  const efforts = model?.reasoning?.efforts ?? []
+  if (efforts.length === 0) {
+    const none = document.createElement('div')
+    none.className = 'picker-empty'
+    none.textContent = '该模型不支持调整'
+    menu.appendChild(none)
+    el('effortBtn').textContent = '思考：不支持'
+    return
+  }
+  for (const effort of efforts) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.dataset.value = effort.id
+    btn.textContent = effort.name
+    if (effort.id === currentEffort) btn.classList.add('active')
+    menu.appendChild(btn)
+  }
+  const active = efforts.find((e) => e.id === currentEffort) ?? efforts[0]
+  currentEffort = active.id
+  el('effortBtn').textContent = '思考：' + active.name
+}
+
+async function loadModels() {
+  catalog = await rpc('session/modelCatalog', {})
+  const menu = el('modelMenu')
+  menu.innerHTML = ''
+  for (const group of catalog?.groups ?? []) {
+    for (const model of group.models ?? []) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.dataset.value = group.id + '|' + model.id
+      btn.dataset.provider = group.id
+      btn.dataset.model = model.id
+      btn.textContent = model.name
+      menu.appendChild(btn)
+    }
+  }
+  const def = catalog?.default ?? { provider: currentProvider, model: currentModel }
+  currentProvider = def.provider ?? currentProvider
+  currentModel = def.model ?? currentModel
+  currentEffort = def.reasoningEffort ?? currentEffort
+  const current = findModel(currentProvider, currentModel)
+  el('modelBtn').textContent = current?.name ?? currentModel
+  renderEfforts(current)
+  await pushSelection()
+}
+
+/** 会话权限：决定工具要不要先请求审批。 */
+async function loadPermission() {
+  if (!sessionId) return
+  try {
+    const response = await fetch('/api/ide/permission?sessionId=' + encodeURIComponent(sessionId), { cache: 'no-store' })
+    if (!response.ok) throw new Error('HTTP ' + response.status)
+    const info = await response.json()
+    const menu = el('permMenu')
+    menu.innerHTML = ''
+    for (const option of info.options ?? []) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.dataset.value = option.value
+      btn.textContent = option.name ?? option.value
+      if (option.description) btn.title = option.description
+      if (option.value === info.current) btn.classList.add('active')
+      menu.appendChild(btn)
+    }
+    const current = (info.options ?? []).find((option) => option.value === info.current)
+    el('permBtn').textContent = '权限：' + (current?.name ?? info.current ?? '未知')
+  } catch (error) {
+    console.warn('permission catalog failed', error)
+  }
+}
+
+async function pushSelection() {
+  if (!sessionId) return
+  try {
+    await rpc('session/selectModel', {
+      request: {
+        sessionId,
+        provider: currentProvider,
+        model: currentModel,
+        reasoningEffort: currentEffort,
+      },
+    })
+  } catch (error) {
+    console.warn('selectModel failed', error.message)
+  }
+}
+
+/** Reflect one mode without touching the server. */
+function paintMode(enabled) {
+  for (const item of el('mode').querySelectorAll('button')) {
+    item.classList.toggle('active', (item.dataset.mode === 'plan') === enabled)
+  }
+  el('modeHint').textContent = enabled ? '只读：写操作会被拒绝' : '直接执行改动'
+}
+
+async function setPlanMode(enabled) {
+  const wasPlan = planMode
+  paintMode(enabled)
+  let accepted = false
+  try {
+    const response = await fetch('/api/ide/plan-mode', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, enabled }),
+    })
+    const info = await response.json().catch(() => null)
+    accepted = response.ok && info?.planMode === enabled
+  } catch (error) {
+    console.warn('plan mode toggle failed', error)
+  }
+  if (!accepted) {
+    planMode = wasPlan
+    paintMode(wasPlan)
+    return
+  }
+  planMode = enabled
+
+  // Switching Plan → Act is a request to carry on: the model does not watch
+  // this switch, so without a message it keeps waiting for a spoken "execute".
+  // Skip this when the user has already typed something — they are switching
+  // mode in order to send that text, not asking the previous plan to run.
+  if (wasPlan && !enabled && !busy && hasAssistantReply() && input.value.trim() === '') {
+    busy = true
+    updateComposer()
+    try {
+      await promptText('【模式已切换】当前会话已从 Plan（计划模式）切换到 Act（执行模式）。'
+        + '请直接执行上一条回复里给出的计划，不要再等待确认。'
+        + '如果没有待执行的计划，只需回复“已切换到 Act 模式”。')
+      if (pollTimer !== null) await poll()
+    } catch (error) {
+      console.warn('act continuation failed', error)
+    } finally {
+      busy = false
+      updateComposer()
+    }
+  }
+}
+
+function hasAssistantReply() {
+  return events.some((event) => {
+    if (event?.type !== 'assistant/message') return false
+    const content = event.data?.message?.content
+    return Array.isArray(content) && content.some((part) => part?.type === 'text' && String(part.text).trim() !== '')
+  })
+}
+
+el('mode').addEventListener('click', (event) => {
+  const button = event.target.closest('button')
+  if (!button) return
+  setPlanMode(button.dataset.mode === 'plan')
+})
+
+stopBtn.addEventListener('click', async () => {
+  if (!sessionId) return
+  try {
+    await rpc('session/cancel', { request: { sessionId } })
+    stopBtn.disabled = true
+  } catch (error) {
+    console.warn('cancel failed', error)
+  }
+})
+
+sendBtn.addEventListener('click', send)
+steerBtn.addEventListener('click', steer)
+sessionBtn.addEventListener('click', (event) => {
+  event.stopPropagation()
+  if (sessionRail.classList.contains('open')) closeRail()
+  else openRail()
+})
+sessionMenu.addEventListener('click', (event) => {
+  const action = event.target.closest('button[data-action]')
+  if (!action) return
+  event.stopPropagation()
+  if (action.dataset.action === 'new') startNewSession(false)
+  else if (action.dataset.action === 'archive-new') startNewSession(true)
+})
+document.addEventListener('click', (event) => {
+  if (!sessionDrop.contains(event.target)) closeSessionMenu()
+})
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') closeSessionMenu()
+})
+input.addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.shiftKey) return
+  event.preventDefault()
+  // 运行中 Ctrl/⌘+Enter 插话；空闲时仍按普通发送处理。
+  if ((event.ctrlKey || event.metaKey) && turnOpen) {
+    steer()
+    return
+  }
+  send()
+})
+
+// 跟随 IDE 主题：插件会在页面加载后注入真实配色；这里只给
+// 浏览器预览一个基于系统偏好的初值，且不覆盖已经恢复的缓存主题。
+if (!document.documentElement.dataset.theme && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+  document.documentElement.dataset.theme = 'dark'
+}
+
+// —— 底栏选择器（向上弹出，避免被窗口底部裁掉）——
+const pickerRoots = []
+function setupPicker(rootId, buttonId, menuId, onPick) {
+  const root = el(rootId)
+  const btn = el(buttonId)
+  const menu = el(menuId)
+  pickerRoots.push(root)
+  btn.addEventListener('click', (event) => {
+    event.stopPropagation()
+    const wasOpen = root.classList.contains('open')
+    for (const other of pickerRoots) other.classList.remove('open')
+    if (!wasOpen) root.classList.add('open')
+  })
+  menu.addEventListener('click', (event) => {
+    const item = event.target.closest('button[data-value]')
+    if (!item) return
+    for (const other of menu.querySelectorAll('button')) other.classList.remove('active')
+    item.classList.add('active')
+    btn.textContent = item.textContent
+    root.classList.remove('open')
+    if (onPick) onPick(item.dataset.value, item.textContent)
+  })
+}
+document.addEventListener('click', () => {
+  for (const root of pickerRoots) root.classList.remove('open')
+})
+setupPicker('modelPicker', 'modelBtn', 'modelMenu', async () => {
+  const menu = el('modelMenu')
+  const active = menu.querySelector('button.active')
+  if (active) {
+    currentProvider = active.dataset.provider
+    currentModel = active.dataset.model
+    renderEfforts(findModel(currentProvider, currentModel))
+    await pushSelection()
+  }
+})
+setupPicker('effortPicker', 'effortBtn', 'effortMenu', async (value) => {
+  currentEffort = value
+  await pushSelection()
+})
+setupPicker('permPicker', 'permBtn', 'permMenu', async (value) => {
+  try {
+    const response = await fetch('/api/ide/permission', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId, preset: value }),
+    })
+    const info = await response.json()
+    if (!response.ok) throw new Error(info?.error ?? 'HTTP ' + response.status)
+    if (info.current !== value) el('permBtn').textContent = '权限：' + (info.name ?? value)
+  } catch (error) {
+    console.warn('permission switch failed', error)
+  }
+  await loadPermission()
+})
+
+const boot = async () => {
+  // 允许页面自带 token：先换 cookie，后续同源请求就能通过鉴权。
+  const bootToken = params.get('token')
+  if (bootToken) {
+    try {
+      await fetch('/?token=' + encodeURIComponent(bootToken), { redirect: 'manual' })
+    } catch (error) {
+      console.warn('token bootstrap failed', error)
+    }
+  }
+  if (!cwd) {
+    el('projectName').textContent = '缺少 cwd 参数'
+    setStatus('err')
+    return
+  }
+  refreshBalance()
+  startBalancePolling()
+  startCostPolling()
+  sampleCost().then((value) => { if (costBaseline === null && value !== null && value.cny !== null) costBaseline = value.cny })
+  try {
+    await ensureSession()
+    await loadInitial()
+    await initTabs()
+  } catch (error) {
+    // 保存的会话可能已被清理（换机器、清历史）：丢掉旧 id，用新会话再试一次。
+    if (sessionId !== null && localStorage.getItem(sessionKey()) !== null) {
+      localStorage.removeItem(sessionKey())
+      sessionId = null
+      events = []
+      lastSeq = -1
+      turnOpen = false
+      try {
+        await ensureSession()
+        await loadInitial()
+        await initTabs()
+        return
+      } catch (retryError) {
+        error = retryError
+      }
+    }
+    console.error('boot failed', error)
+    setStatus('err')
+    el('projectName').textContent = '连接失败'
+    thread.innerHTML = ''
+    const box = document.createElement('div')
+    box.className = 'empty'
+    box.style.whiteSpace = 'pre-wrap'
+    box.textContent = '连接失败：' + (error && error.stack ? error.stack : String(error))
+    thread.appendChild(box)
+  }
+}
+reloadBtn.addEventListener('click', () => {
+  // 先掐掉 SSE，再整页重载；页面每次请求都会读到最新文件。
+  if (streamAbort !== null) streamAbort.abort()
+  location.reload()
+})
+
+window.addEventListener('beforeunload', () => {
+  if (streamAbort !== null) streamAbort.abort()
+  // 面板要关了：告诉 Host 没有人能回答，别让提问永久阻塞。
+  try {
+    navigator.sendBeacon(QUESTIONS_WATCH_PATH, new Blob([JSON.stringify({ sessionIds: [] })], { type: 'application/json' }))
+  } catch (error) {
+    // sendBeacon 不可用时忽略。
+  }
+})
+applyComposerHeight(storedComposerHeight())
+autoGrowInput()
+void initTabs()
+boot()
+</script>
+</body>
+</html>
