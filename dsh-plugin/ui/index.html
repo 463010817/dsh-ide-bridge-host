@@ -552,14 +552,22 @@
   /* 窗口很矮时优先保住对话区，输入区可压缩并内部滚动 */
   .composer { flex-shrink: 1 !important; min-height: 88px;
     margin: 0 10px 6px !important; padding: 10px 12px 8px !important;
-    background: var(--bg-raised) !important; border: 1px solid var(--border) !important;
-    border-radius: 16px !important; box-shadow: var(--shadow-1) !important; gap: 6px !important;
+    /* 白底卡片，不用 IDE 的 --bg-raised（浅色主题下它会偏灰，整块发脏） */
+    background: #ffffff !important; border: 1px solid #e3e3e6 !important;
+    border-radius: 16px !important;
+    box-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 4px 12px rgba(16, 24, 40, .05) !important;
+    gap: 6px !important;
     transition: border-color .14s ease, box-shadow .14s ease; }
+  :root[data-theme="dark"] .composer {
+    background: #2b2d31 !important; border-color: #393b40 !important;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 4px 12px rgba(0, 0, 0, .22) !important; }
   .composer:focus-within { border-color: var(--accent) !important;
-    box-shadow: var(--ring), var(--shadow-1) !important; }
+    box-shadow: var(--ring), 0 4px 12px rgba(16, 24, 40, .06) !important; }
   .composer textarea { border: 0 !important; border-radius: 8px !important;
-    background: transparent !important; padding: 2px 2px !important;
-    font-size: 13.5px !important; line-height: 1.6; min-height: 34px !important; }
+    background: transparent !important; color: var(--text) !important;
+    padding: 2px 2px !important; font-size: 13.5px !important; line-height: 1.6;
+    min-height: 34px !important; }
+  .composer textarea::placeholder { color: #9aa0a6 !important; }
   .composer textarea:focus { outline: none !important; box-shadow: none !important;
     background: transparent !important; border-color: transparent !important; }
   .mode-row { gap: 8px !important; }
