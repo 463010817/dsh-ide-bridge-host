@@ -5,8 +5,12 @@
 > panel page, host HTTP/SSE routes (approvals, user questions, open-file), and the MCP relay client.
 > Install with `dsh plugin --profile desktop add file:<repo>` then restart DSH; it writes
 > `%LOCALAPPDATA%\dsh-ide-bridge\bridge.json` for the IDEA plugin to consume.
+> The IDEA-side plugin lives in
+> [dsh-idea-bridge-plugin](https://github.com/463010817/dsh-idea-bridge-plugin).
 
 DeepSeek Harness 的 IDEA 工具窗口桥接插件（DSH 侧）。
+
+IDEA 侧插件见 [`dsh-idea-bridge-plugin`](https://github.com/463010817/dsh-idea-bridge-plugin)。
 
 本仓库是 [`smynbnb/dsh-ide-bridge`](https://github.com/smynbnb/dsh-ide-bridge) v0.5.6 的
 **本地分支**，在 DSH 0.2.3 上修复兼容问题并做了大量面板改造，用于让 IDEA 工具窗口里的
