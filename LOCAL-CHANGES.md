@@ -1,7 +1,7 @@
 # 本地私有分支：dsh-ide-bridge 0.5.6 → 私有维护
 
 这个包不再是上游 `smynbnb/dsh-ide-bridge` 的 0.5.6 原样副本，而是**冻结在上游 0.5.6 之上的本地私有分支**。
-profile 的依赖已经指向本目录（`file:C:/Users/aveng/.dsh/panel-patches/dsh-ide-bridge-package`），
+profile 的依赖已经指向本目录（`file:/path/to/dsh-ide-bridge-package`），
 不再从 GitHub release 拉取，也不随上游更新。
 
 ## 本分支改了什么
