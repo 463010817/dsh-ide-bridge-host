@@ -550,6 +550,8 @@
   .composer .actions { order: 4; }
   .mode-row .hint { margin-left: auto; }
   /* 窗口很矮时优先保住对话区，输入区可压缩并内部滚动 */
+  .topbar .new-session { width: 26px; min-width: 26px; padding: 0; justify-content: center;
+    font-size: 15px; line-height: 1; }
   .composer { flex-shrink: 1 !important; min-height: 88px;
     margin: 0 10px 6px !important; padding: 10px 12px 8px !important;
     /* 白底卡片，不用 IDE 的 --bg-raised（浅色主题下它会偏灰，整块发脏） */
@@ -679,6 +681,7 @@
       <div class="session-list" id="sessionList"></div>
     </div>
   </div>
+  <button type="button" class="chip new-session" id="newSessionBtn" title="新建会话">＋</button>
   <span class="spacer"></span>
   <span class="balance" id="balance" hidden title="DeepSeek 账户余额"></span>
   <span class="feed" id="feedLabel"></span>
@@ -3205,6 +3208,11 @@ railNew.addEventListener('click', () => {
   closeRail()
   void startNewSession(false)
 })
+/* 顶部工具栏的「＋」：新建会话不必先进菜单 */
+const newSessionBtn = el('newSessionBtn')
+if (newSessionBtn !== null) {
+  newSessionBtn.addEventListener('click', () => { void startNewSession(false) })
+}
 
 /* 快捷键：Ctrl+Shift+E 开关会话抽屉，Ctrl+Tab / Ctrl+Shift+Tab 切标签。 */
 document.addEventListener('keydown', (event) => {
