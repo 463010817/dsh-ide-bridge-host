@@ -1,5 +1,11 @@
 # dsh-ide-bridge（本地改造版）
 
+> **English** — Local fork of [smynbnb/dsh-ide-bridge](https://github.com/smynbnb/dsh-ide-bridge)
+> (MIT) for DeepSeek Harness 0.2.3+. This is the **DSH side** of the IDE bridge: the tool-window
+> panel page, host HTTP/SSE routes (approvals, user questions, open-file), and the MCP relay client.
+> Install with `dsh plugin --profile desktop add file:<repo>` then restart DSH; it writes
+> `%LOCALAPPDATA%\dsh-ide-bridge\bridge.json` for the IDEA plugin to consume.
+
 DeepSeek Harness 的 IDEA 工具窗口桥接插件（DSH 侧）。
 
 本仓库是 [`smynbnb/dsh-ide-bridge`](https://github.com/smynbnb/dsh-ide-bridge) v0.5.6 的
